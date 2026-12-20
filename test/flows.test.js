@@ -806,3 +806,32 @@ test('sign-up needs the WhatsApp code sent to that number', async () => {
   assert.equal((await client()('POST', '/api/auth/register', { phone: '08077770001', password: 'x-pass-1234', name: 'Again', code: sc.body.demo_code })).status, 409);
   assert.equal((await anon('GET', '/api/me')).body.config.signup_code, true);
 });
+
+test('sign-up needs only role, name and phone; password and email come later', async () => {
+  const c = client();
+  const phone = '08077770002';
+  const sc = await c('POST', '/api/auth/signup-code', { phone });
+  const reg = await c('POST', '/api/auth/register', { phone, name: 'Quick Signup', role: 'agency', code: sc.body.demo_code });
+  assert.equal(reg.status, 200, JSON.stringify(reg.body));
+  assert.equal(reg.body.user.has_password, false);
+  assert.equal(reg.body.user.email, '');
+  assert.equal(reg.body.user.account_type, 'agency');
+  // No password yet: password sign-in explains what to do, a WhatsApp code works.
+  const other = client();
+  const pw = await other('POST', '/api/auth/login', { phone, password: 'anything-123' });
+  assert.equal(pw.status, 400);
+  assert.match(pw.body.error, /WhatsApp code/);
+  const otp = await other('POST', '/api/auth/request-otp', { phone });
+  assert.equal(otp.status, 200);
+  const v = await other('POST', '/api/auth/verify', { phone, code: otp.body.demo_code });
+  assert.equal(v.status, 200);
+  assert.equal(v.body.user.name, 'Quick Signup');
+  // First password needs no current one; after that the current one is required.
+  assert.equal((await other('POST', '/api/me/password', { password: 'first-pass-1' })).status, 200);
+  assert.equal((await other('POST', '/api/me/password', { password: 'second-pass-1' })).status, 400);
+  assert.equal((await client()('POST', '/api/auth/login', { phone, password: 'first-pass-1' })).status, 200);
+  assert.equal((await other('GET', '/api/me')).body.user.has_password, true);
+  // Codes are only for existing accounts; new numbers must sign up.
+  assert.equal((await client()('POST', '/api/auth/request-otp', { phone: '08077770003' })).status, 404);
+  assert.equal((await client()('POST', '/api/auth/verify', { phone: '08077770003', code: '123456' })).status, 404);
+});

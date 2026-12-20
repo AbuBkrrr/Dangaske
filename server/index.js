@@ -35,7 +35,7 @@ const upload = multer({
 const publicUser = (u) => (u ? {
   id: u.id, phone: u.phone, name: u.name, role: u.role, account_type: u.account_type, company: u.company, bio: u.bio, city: u.city,
   kyc_data: (() => { try { return JSON.parse(u.kyc_data || '{}'); } catch { return {}; } })(),
-  email: u.email, email_verified: Boolean(u.email_verified),
+  email: u.email, email_verified: Boolean(u.email_verified), has_password: Boolean(u.password_hash),
   service_category: u.service_category, verified: Boolean(u.verified), kyc_status: u.kyc_status, kyc_note: u.kyc_note,
 } : null);
 const api = express.Router();
@@ -56,6 +56,7 @@ api.use((req, res, next) => {
 api.post('/auth/request-otp', auth.rateLimit('otp', 8, 15 * 60 * 1000), async (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
+  if (!db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(404, 'No account uses this number. Create an account first.');
   const code = auth.createOtp(phone);
   // The code goes to WhatsApp and, for members with a verified email address, to their email too.
   const known = db.prepare('SELECT email, email_verified FROM users WHERE phone = ?').get(phone);
@@ -80,17 +81,14 @@ api.post('/auth/request-otp', auth.rateLimit('otp', 8, 15 * 60 * 1000), async (r
 api.post('/auth/verify', auth.rateLimit('verify', 20, 15 * 60 * 1000), (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
+  // Sign in with a WhatsApp code. New accounts are made through /auth/signup-code + /auth/register.
+  if (!db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(404, 'No account uses this number. Create an account first.');
   auth.checkOtp(phone, req.body.code);
-  const user = auth.upsertUser(phone, { name: req.body.name, role: req.body.role });
-  if (user.isNew && user.role === 'agent') {
-    const type = ['agent', 'agency', 'developer', 'service'].includes(req.body.role) ? req.body.role : 'agent';
-    db.prepare('UPDATE users SET account_type = ? WHERE id = ?').run(type, user.id);
-    user.account_type = type;
-  }
-  if (user.isNew) experience.applyReferral(user, req.body.ref);
-  audit(user.id, user.isNew ? 'signup' : 'login');
+  const user = auth.upsertUser(phone);
+  db.prepare('UPDATE users SET phone_verified = 1 WHERE id = ?').run(user.id);
+  audit(user.id, 'login');
   auth.createSession(res, user.id);
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
 });
 
 // Signing up needs a code sent to the number on WhatsApp, which proves the member owns it.
@@ -121,8 +119,10 @@ api.post('/auth/signup-code', auth.rateLimit('signup-code', 25, 15 * 60 * 1000),
 api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
+  // Only role, name and phone are needed; password and email are added on the profile page later.
+  // Without WhatsApp (no way to send codes) a password is still needed so the member can sign in again.
   const password = String(req.body.password || '');
-  if (password.length < 8) throw new HttpError(400, 'Choose a password of at least 8 characters.');
+  if ((password || !SIGNUP_NEEDS_CODE) && password.length < 8) throw new HttpError(400, 'Choose a password of at least 8 characters.');
   const name = String(req.body.name || '').trim().slice(0, 80);
   if (name.length < 2) throw new HttpError(400, 'Enter your full name.');
   if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(409, 'This number already has an account. Sign in instead.');
@@ -136,7 +136,7 @@ api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req,
   const pro = role !== 'buyer';
   const user = auth.upsertUser(phone, { name, role: pro ? 'agent' : 'buyer' });
   db.prepare('UPDATE users SET password_hash = ?, account_type = ?, email = ?, email_verified = 0, phone_verified = ? WHERE id = ?')
-    .run(auth.hashPassword(password), pro ? role : 'individual', email, SIGNUP_NEEDS_CODE ? 1 : 0, user.id);
+    .run(password ? auth.hashPassword(password) : '', pro ? role : 'individual', email, SIGNUP_NEEDS_CODE ? 1 : 0, user.id);
   experience.applyReferral(user, req.body.ref);
   auth.createSession(res, user.id);
   audit(user.id, 'signup');
@@ -146,6 +146,7 @@ api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req,
 api.post('/auth/login', auth.rateLimit('login', 30, 15 * 60 * 1000), (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   const u = phone ? db.prepare('SELECT * FROM users WHERE phone = ?').get(phone) : null;
+  if (u && !u.password_hash) throw new HttpError(400, 'This account has no password yet. Sign in with a WhatsApp code, then set a password on your profile.');
   if (!u || !auth.checkPassword(req.body.password, u.password_hash)) throw new HttpError(400, 'Wrong phone number or password.');
   if (u.suspended) throw new HttpError(403, 'This account is suspended. Please contact support.');
   if (config.ADMIN_PHONES.includes(phone) && u.role !== 'admin') {
@@ -169,11 +170,11 @@ api.post('/auth/reset-request-admin', auth.rateLimit('reset-admin', 5, 60 * 60 *
 // Member changes their own password while signed in.
 api.post('/me/password', requireAuth, auth.rateLimit('my-password', 10, 60 * 60 * 1000), (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-  if (!auth.checkPassword(req.body.current, u.password_hash)) throw new HttpError(400, 'Your current password is not right.');
+  if (u.password_hash && !auth.checkPassword(req.body.current, u.password_hash)) throw new HttpError(400, 'Your current password is not right.'); // first password needs no current one
   const password = String(req.body.password || '');
   if (password.length < 8) throw new HttpError(400, 'Choose a password of at least 8 characters.');
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(password), u.id);
-  audit(u.id, 'password changed');
+  audit(u.id, req.body.current ? 'password changed' : 'password set');
   res.json({ ok: true });
 });
 
