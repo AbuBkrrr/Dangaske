@@ -93,7 +93,31 @@ api.post('/auth/verify', auth.rateLimit('verify', 20, 15 * 60 * 1000), (req, res
   res.json({ user: publicUser(user) });
 });
 
-// Sign up with a phone number and password. Agents can post at once; their listings go live when an admin verifies them.
+// Signing up needs a code sent to the number on WhatsApp, which proves the member owns it.
+// In production with no WhatsApp keys set yet there is no way to deliver a code, so sign-up
+// falls back to no code (the admin Integrations panel shows WhatsApp as not connected).
+const SIGNUP_NEEDS_CODE = config.WHATSAPP_LIVE || !config.PRODUCTION;
+
+// Step 1 of sign-up: send the code. Refuses numbers that already have an account.
+api.post('/auth/signup-code', auth.rateLimit('signup-code', 25, 15 * 60 * 1000), async (req, res) => {
+  const phone = auth.normalizePhone(req.body.phone);
+  if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
+  if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(409, 'This number already has an account. Sign in instead.');
+  if (!SIGNUP_NEEDS_CODE) return res.json({ ok: true, phone, needs_code: false });
+  const code = auth.createOtp(phone);
+  try {
+    await whatsapp.sendOtp(phone, code);
+  } catch (e) {
+    console.error(e.message);
+    db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
+    throw new HttpError(502, 'We could not send the code on WhatsApp. Check that the number is on WhatsApp and try again.');
+  }
+  const out = { ok: true, phone, needs_code: true };
+  if (!config.WHATSAPP_LIVE && !config.PRODUCTION) out.demo_code = code; // demo mode only
+  res.json(out);
+});
+
+// Step 2 of sign-up: create the account with the WhatsApp code. Agents can post at once; their listings go live when an admin verifies them.
 api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
@@ -104,11 +128,15 @@ api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req,
   if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(409, 'This number already has an account. Sign in instead.');
   const email = String(req.body.email || '').trim().toLowerCase();
   if (email && !mail.valid(email)) throw new HttpError(400, 'Enter a valid email address, or leave it empty.');
+  if (SIGNUP_NEEDS_CODE) {
+    if (!String(req.body.code || '').trim()) throw new HttpError(400, 'Enter the 6-digit code we sent to your WhatsApp.');
+    auth.checkOtp(phone, req.body.code);
+  }
   const role = ['buyer', 'agent', 'agency', 'developer', 'service'].includes(req.body.role) ? req.body.role : 'buyer';
   const pro = role !== 'buyer';
   const user = auth.upsertUser(phone, { name, role: pro ? 'agent' : 'buyer' });
-  db.prepare('UPDATE users SET password_hash = ?, account_type = ?, email = ?, email_verified = 0 WHERE id = ?')
-    .run(auth.hashPassword(password), pro ? role : 'individual', email, user.id);
+  db.prepare('UPDATE users SET password_hash = ?, account_type = ?, email = ?, email_verified = 0, phone_verified = ? WHERE id = ?')
+    .run(auth.hashPassword(password), pro ? role : 'individual', email, SIGNUP_NEEDS_CODE ? 1 : 0, user.id);
   experience.applyReferral(user, req.body.ref);
   auth.createSession(res, user.id);
   audit(user.id, 'signup');
@@ -188,6 +216,7 @@ api.get('/me', (req, res) => {
       company: config.COMPANY,
       vapid_public_key: push.publicKey,
       payments_demo: payments.DEMO,
+      signup_code: SIGNUP_NEEDS_CODE,
       default_unlock_fee: Number(s.default_unlock_fee),
       escrow_fee_pct: Number(s.escrow_fee_pct),
       support_whatsapp: s.support_whatsapp,

@@ -79,7 +79,8 @@
         <div><label for="ur">I am a</label><select id="ur" name="role">${[['buyer', 'Buyer / tenant / investor'], ['agent', 'Agent / property owner'], ['agency', 'Real estate agency'], ['developer', 'Developer'], ['service', 'Service provider (lawyer, surveyor…)']].map(([v, t]) => `<option value="${v}"${v === (DG.presetRole || 'buyer') ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
         <div><label for="ue">Email <span class="small muted">(optional, for receipts and alerts)</span></label><input id="ue" name="email" type="email" autocomplete="email" maxlength="200"></div>
         <div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
-        <button class="btn block">Create account</button>
+        <div id="ucode" hidden><label for="uc">6-digit code sent to your WhatsApp</label><input id="uc" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"><p class="small"><a href="#" id="uresend">Change number or send a new code</a></p></div>
+        <button class="btn block" id="ubtn">${S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp'}</button>
         <p class="small muted">Agents, agencies, developers and service providers can post right away. Each listing goes live once our team verifies the account.</p></form>`);
     m.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => {
       const up = b.dataset.t === 'up';
@@ -119,10 +120,27 @@
         if (r.demo_code) $('#rc', m).value = r.demo_code;
       });
     });
+    // Sign-up is two steps: send a code to the number on WhatsApp, then create the account with it.
+    const codeStep = (on) => {
+      $('#ucode', m).hidden = !on; $('#uc', m).required = on; $('#up', m).readOnly = on;
+      $('#ubtn', m).textContent = on || S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp';
+      if (!on) $('#uc', m).value = '';
+    };
+    $('#uresend', m).addEventListener('click', (ev) => { ev.preventDefault(); codeStep(false); $('#up', m).focus(); });
     $('#fup', m).addEventListener('submit', (ev) => {
       ev.preventDefault();
-      busy($('button', ev.target), async () => {
+      busy($('#ubtn', m), async () => {
         const body = { ...formData(ev.target), ref: DG.ref ? DG.ref() : '' };
+        if ($('#ucode', m).hidden) {
+          const r = await api('/auth/signup-code', { method: 'POST', body: { phone: body.phone } });
+          if (r.needs_code) {
+            codeStep(true);
+            toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp. Enter it to finish.');
+            if (r.demo_code) $('#uc', m).value = r.demo_code;
+            $('#uc', m).focus();
+            return;
+          }
+        }
         finish((await api('/auth/register', { method: 'POST', body })).user);
         if (['agent', 'agency', 'developer', 'service'].includes(body.role)) go('/studio');
       });
