@@ -11,6 +11,7 @@ const media = require('./media');
 const payments = require('./payments');
 const push = require('./push');
 const whatsapp = require('./whatsapp');
+const crm = require('./crm');
 const mail = require('./mail');
 
 const app = express();
@@ -462,6 +463,7 @@ api.post('/whatsapp/webhook', (req, res) => {
   if (!whatsapp.verifySignature(req.rawBody || Buffer.alloc(0), req.get('x-hub-signature-256'))) return res.sendStatus(401);
   res.sendStatus(200); // acknowledge immediately; work continues in the background
   whatsapp.handleWebhook(req.body || {});
+  crm.forwardWebhook(req.rawBody, req.get('x-hub-signature-256')); // copy to the shared CRM inbox
 });
 
 // ---------- Admin ----------

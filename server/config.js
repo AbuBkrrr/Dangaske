@@ -29,6 +29,11 @@ const config = {
   WHATSAPP_APP_SECRET: env.WHATSAPP_APP_SECRET || '',
   WHATSAPP_OTP_TEMPLATE: env.WHATSAPP_OTP_TEMPLATE || '',
   WHATSAPP_OTP_TEMPLATE_LANG: env.WHATSAPP_OTP_TEMPLATE_LANG || 'en',
+  // Sir's CRM (shared WhatsApp inbox). See server/crm.js.
+  CRM_WEBHOOK_URL: env.CRM_WEBHOOK_URL || '',
+  CRM_URL: env.CRM_URL || '',
+  CRM_API_KEY: env.CRM_API_KEY || '',
+  CRM_TAG: env.CRM_TAG || 'Dangaske',
 
   PAYSTACK_SECRET_KEY: env.PAYSTACK_SECRET_KEY || '',
 
