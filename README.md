@@ -97,3 +97,16 @@ Escrow payouts and refunds are recorded on the site; the actual transfer to the 
 - `server/` – Express API, SQLite database, WhatsApp bot, payments, media compression, push
 - `public/` – the web app (no build step) and service worker
 - `test/` – end-to-end flow tests
+
+## Public listings API (read-only)
+
+- `GET /api/v1` describes the API.
+- `GET /api/v1/listings` searches active and sold listings. Filters: `q`, `purpose` (sale, rent, shortlet), `type`, `state`, `city`, `min`, `max`, `beds`, `easy`, `verified`, `new_dev`, `featured`, `sort`, `page`, `limit` (max 48).
+- `GET /api/v1/listings/:id` returns one listing.
+
+Responses never include contact details, exact addresses, coordinates or media beyond the cover. The limit is 120 requests per minute per IP.
+
+## Escrow rules (set by admin in Admin → Settings)
+
+- **Part payments** (off by default): when on, a buyer can pay an escrow in parts by bank transfer or card. Each part payment must be at least the set percentage of the price, and the escrow is funded when the total is paid. Part-funded escrows hold the property and can be released or refunded only by admin. PayScrow does not support part payments yet.
+- **Risk checks** (off by default): each escrow gets a score from admin-set rules: high-value amount, new account, buyer not identity-verified, and too many open escrows. Scores at or above the review level alert admin. With "Hold flagged escrows" on, the buyer cannot pay until admin clicks **Clear review**. These are simple rules, not a substitute for a compliance review.

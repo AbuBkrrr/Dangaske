@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS escrows (
   seller_id INTEGER NOT NULL REFERENCES users(id),
   amount INTEGER NOT NULL,
   fee INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'awaiting_payment', -- awaiting_payment | funded | released | disputed | refunded | cancelled
+  status TEXT NOT NULL DEFAULT 'awaiting_payment', -- awaiting_payment | partially_funded | funded | released | disputed | refunded | cancelled
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -206,6 +206,10 @@ CREATE TABLE IF NOT EXISTS audit (
 const addColumn = (table, name, ddl) => {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
 };
+addColumn('escrows', 'paid', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('escrows', 'risk_score', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('escrows', 'risk_flags', "TEXT NOT NULL DEFAULT ''");
+addColumn('escrows', 'risk_cleared', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'account_type', "TEXT NOT NULL DEFAULT 'individual'"); // individual | agent | agency | developer | service
 addColumn('users', 'company', "TEXT NOT NULL DEFAULT ''");
 addColumn('users', 'bio', "TEXT NOT NULL DEFAULT ''");
@@ -262,6 +266,15 @@ const DEFAULT_SETTINGS = {
   title_check_fee: '25000',   // title verification report
   referral_reward: '0',       // naira paid to a referrer when the person they invited buys
   secondary_market: '0',      // 1 = investors may resell SPV units to other verified members
+  // Escrow rules set by admin.
+  partial_escrow_enabled: '0', // 1 = buyers may pay escrow in parts (bank transfer / Paystack only)
+  partial_escrow_min_pct: '30', // each partial payment is at least this % of the price
+  aml_enabled: '0',            // 1 = score each escrow for risk
+  aml_review_score: '50',      // scores at or above this go to admin review
+  aml_block: '0',              // 1 = flagged escrows cannot take payment until admin clears them
+  aml_high_value: '50000000',  // amounts at or above this (₦) add risk
+  aml_new_account_days: '7',   // accounts younger than this add risk
+  aml_max_open_escrows: '3',   // more open escrows than this add risk
   contact_email: '',
   office_address: 'Office B09, Sadiq City Plaza, Rijiyar Zaki by Ring Road, Kano State, Nigeria',
   currency_rates: '{"USD":1600,"GBP":2050,"AED":435}', // naira per 1 unit, display only

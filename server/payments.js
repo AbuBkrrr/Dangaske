@@ -60,6 +60,30 @@ async function start(user, purpose, targetId, amount) {
 const escrowEvent = (escrowId, actorId, event, note = '') =>
   db.prepare('INSERT INTO escrow_events(escrow_id, actor_id, event, note) VALUES(?,?,?,?)').run(escrowId, actorId, event, note);
 
+/** Total the buyer must pay into an escrow: price + fee - fees already credited. */
+const escrowDue = (e) => e.amount + e.fee - e.credit;
+const HELD = "('funded','partially_funded','disputed')";
+const partialEnabled = () => getSetting('partial_escrow_enabled') === '1';
+
+/** Admin-set risk rules. Returns a score and the reasons for it. */
+function assessRisk(e) {
+  if (getSetting('aml_enabled') !== '1') return { score: 0, flags: [] };
+  const flags = [];
+  let score = 0;
+  const buyer = db.prepare('SELECT created_at, kyc_status FROM users WHERE id = ?').get(e.buyer_id);
+  const highValue = Number(getSetting('aml_high_value')) || 0;
+  if (highValue && escrowDue(e) >= highValue) { score += 40; flags.push('High-value amount'); }
+  const days = Number(getSetting('aml_new_account_days')) || 0;
+  const ageDays = (Date.now() - Date.parse(String(buyer.created_at).replace(' ', 'T') + 'Z')) / 86400000;
+  if (days && ageDays < days) { score += 30; flags.push(`Buyer account under ${days} days old`); }
+  if (buyer.kyc_status !== 'approved') { score += 20; flags.push('Buyer not identity-verified'); }
+  const open = db.prepare(`SELECT COUNT(*) AS n FROM escrows WHERE buyer_id = ? AND id != ? AND status IN ('awaiting_payment','partially_funded','funded','disputed')`).get(e.buyer_id, e.id).n;
+  const maxOpen = Number(getSetting('aml_max_open_escrows')) || 0;
+  if (maxOpen && open >= maxOpen) { score += 20; flags.push(`${open + 1} open escrows for this buyer`); }
+  return { score, flags };
+}
+const reviewNeeded = (e) => getSetting('aml_enabled') === '1' && e.risk_score >= (Number(getSetting('aml_review_score')) || 0) && !e.risk_cleared;
+
 /** Apply a successful payment exactly once. Returns where to send the payer next. */
 function fulfil(payment) {
   const after = [];
@@ -75,13 +99,23 @@ function fulfil(payment) {
 
     if (fresh.purpose === 'escrow') {
       const e = db.prepare('SELECT * FROM escrows WHERE id = ?').get(fresh.target_id);
-      if (!already && e && e.status === 'awaiting_payment') {
-        db.prepare("UPDATE escrows SET status = 'funded', updated_at = datetime('now') WHERE id = ?").run(e.id);
-        escrowEvent(e.id, fresh.user_id, 'funded', `Payment ${fresh.reference}`);
+      if (!already && e && ['awaiting_payment', 'partially_funded'].includes(e.status)) {
+        const paid = e.paid + fresh.amount;
+        const due = escrowDue(e);
+        // PayScrow collects the whole amount in one go; bank and card payments may be partial when admin allows it.
+        const full = fresh.provider === 'payscrow' || paid >= due;
+        const status = full ? 'funded' : 'partially_funded';
+        db.prepare("UPDATE escrows SET status = ?, paid = ?, updated_at = datetime('now') WHERE id = ?").run(status, paid, e.id);
+        escrowEvent(e.id, fresh.user_id, full ? 'funded' : 'part-funded', `Payment ${fresh.reference}: ${listings.naira(fresh.amount)} of ${listings.naira(due)}`);
         const p = listings.getProperty(e.property_id);
         after.push(() => {
-          push.notify({ userId: e.seller_id, title: 'Escrow funded', body: `A buyer has paid into escrow for ${p.title}.`, url: '/dashboard' });
-          push.notifyAdmins({ title: 'Escrow funded', body: `${listings.naira(e.amount)} held for ${p.title}`, url: '/admin' });
+          if (full) {
+            push.notify({ userId: e.seller_id, title: 'Escrow funded', body: `A buyer has paid into escrow for ${p.title}.`, url: '/dashboard' });
+            push.notifyAdmins({ title: 'Escrow funded', body: `${listings.naira(e.amount)} held for ${p.title}`, url: '/admin' });
+          } else {
+            push.notify({ userId: e.seller_id, title: 'Part-payment into escrow', body: `${listings.naira(paid)} of ${listings.naira(due)} paid for ${p.title}.`, url: '/dashboard' });
+            push.notifyAdmins({ title: 'Escrow part-funded', body: `${listings.naira(paid)} of ${listings.naira(due)} held for ${p.title}`, url: '/admin' });
+          }
         });
       }
       return { redirect: '/dashboard?tab=escrow', message: 'Escrow funded. Your money is held safely until you confirm.' };
@@ -234,7 +268,7 @@ async function payInstallment(user, installmentId) {
 function createEscrow(user, property, { amount, note }) {
   if (property.status !== 'active') throw new HttpError(409, 'This property is no longer available.');
   if (property.owner_id === user.id) throw new HttpError(400, 'You cannot open escrow on your own listing.');
-  const held = db.prepare("SELECT 1 FROM escrows WHERE property_id = ? AND status IN ('funded','disputed')").get(property.id);
+  const held = db.prepare(`SELECT 1 FROM escrows WHERE property_id = ? AND status IN ${HELD}`).get(property.id);
   if (held) throw new HttpError(409, 'Another buyer already has this property in escrow.');
   const mine = db.prepare("SELECT id FROM escrows WHERE property_id = ? AND buyer_id = ? AND status = 'awaiting_payment'").get(property.id, user.id);
   if (mine) return mine.id;
@@ -249,6 +283,12 @@ function createEscrow(user, property, { amount, note }) {
   const id = db
     .prepare('INSERT INTO escrows(property_id, buyer_id, seller_id, amount, fee, note, credit) VALUES(?,?,?,?,?,?,?)')
     .run(property.id, user.id, property.owner_id, amt, fee, listings.str(note, 500), credit).lastInsertRowid;
+  const risk = assessRisk(mustEscrow(id));
+  db.prepare('UPDATE escrows SET risk_score = ?, risk_flags = ? WHERE id = ?').run(risk.score, risk.flags.join('; '), id);
+  if (risk.score >= (Number(getSetting('aml_review_score')) || 0) && getSetting('aml_enabled') === '1') {
+    escrowEvent(id, user.id, 'flagged', risk.flags.join('; '));
+    push.notifyAdmins({ title: 'Escrow flagged for review', body: `${property.title}: ${risk.flags.join(', ')}`, url: '/admin' });
+  }
   escrowEvent(id, user.id, 'opened', listings.str(note, 500));
   push.notify({ userId: property.owner_id, title: 'Escrow opened', body: `A buyer opened escrow for ${property.title} (${listings.naira(amt)}).`, url: '/dashboard' });
   return id;
@@ -272,12 +312,34 @@ function mustEscrow(id) {
   return e;
 }
 
-async function payEscrow(user, id) {
+async function payEscrow(user, id, amount) {
   const e = mustEscrow(id);
   if (e.buyer_id !== user.id) throw new HttpError(404, 'Escrow not found.');
-  if (e.status !== 'awaiting_payment') throw new HttpError(409, 'This escrow is not awaiting payment.');
-  const held = db.prepare("SELECT 1 FROM escrows WHERE property_id = ? AND status IN ('funded','disputed')").get(e.property_id);
+  if (!['awaiting_payment', 'partially_funded'].includes(e.status)) throw new HttpError(409, 'This escrow is not awaiting payment.');
+  const held = db.prepare(`SELECT 1 FROM escrows WHERE property_id = ? AND id != ? AND status IN ${HELD}`).get(e.property_id, e.id);
   if (held) throw new HttpError(409, 'Another buyer already has this property in escrow.');
+
+  // Risk review: a flagged escrow waits for admin when admin has switched blocking on.
+  const risk = assessRisk(e);
+  db.prepare('UPDATE escrows SET risk_score = ?, risk_flags = ? WHERE id = ?').run(risk.score, risk.flags.join('; '), e.id);
+  const fresh = mustEscrow(id);
+  if (reviewNeeded(fresh) && getSetting('aml_block') === '1') {
+    throw new HttpError(409, 'This escrow is under review. Our team will contact you before payment.');
+  }
+
+  // Amount to pay now. Partial payments only when admin allows them.
+  const due = escrowDue(e);
+  const remaining = due - e.paid;
+  let pay = remaining;
+  if (listings.int(amount, 1e12) && listings.int(amount, 1e12) < remaining) {
+    if (!partialEnabled()) throw new HttpError(409, 'Part payments are not enabled. Pay the full amount.');
+    if (payscrow.enabled()) throw new HttpError(409, 'Part payments are not available through PayScrow yet. Pay the full amount.');
+    const min = Math.ceil((due * (Number(getSetting('partial_escrow_min_pct')) || 0)) / 100);
+    pay = listings.int(amount, 1e12);
+    if (pay < min) throw new HttpError(400, `The smallest part payment is ${listings.naira(min)}.`);
+  }
+
+  if (payscrow.enabled() && e.paid > 0) throw new HttpError(409, 'Part payments were made by bank transfer or card. Ask admin to settle this escrow.');
   if (payscrow.enabled()) {
     // Reuse the payment page if one was already created for this escrow.
     if (e.ps_link) {
@@ -292,7 +354,14 @@ async function payEscrow(user, id) {
     escrowEvent(e.id, user.id, 'payment started', `PayScrow ${t.number}`);
     return { reference: t.reference, url: t.link };
   }
-  return start(user, 'escrow', e.id, e.amount + e.fee - e.credit);
+  return start(user, 'escrow', e.id, pay);
+}
+
+/** Admin has reviewed a flagged escrow and allows it to continue. */
+function clearRisk(admin, id, note) {
+  const e = mustEscrow(id);
+  db.prepare('UPDATE escrows SET risk_cleared = 1, updated_at = datetime(\'now\') WHERE id = ?').run(e.id);
+  escrowEvent(e.id, admin.id, 'review cleared', listings.str(note, 300) || 'Cleared by admin');
 }
 
 const setEscrow = (id, status) => db.prepare("UPDATE escrows SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
@@ -333,7 +402,8 @@ async function releaseEscrow(user, id, code) {
     return;
   }
   if (!admin && e.buyer_id !== user.id) throw new HttpError(404, 'Escrow not found.');
-  if (!(e.status === 'funded' || (admin && e.status === 'disputed'))) throw new HttpError(409, 'This escrow cannot be released right now.');
+  // Partly funded escrows are settled by admin only.
+  if (!(e.status === 'funded' || (admin && ['disputed', 'partially_funded'].includes(e.status)))) throw new HttpError(409, 'This escrow cannot be released right now.');
   completeRelease(e, user.id, admin && e.buyer_id !== user.id ? 'Released by admin' : 'Buyer confirmed handover');
 }
 
@@ -371,7 +441,7 @@ async function disputeEscrow(user, id, note) {
 function refundEscrow(admin, id, note) {
   const e = mustEscrow(id);
   if (e.ps_number) throw new HttpError(409, 'Funds are held by PayScrow; refunds follow its dispute process.');
-  if (!['funded', 'disputed'].includes(e.status)) throw new HttpError(409, 'This escrow cannot be refunded.');
+  if (!['funded', 'partially_funded', 'disputed'].includes(e.status)) throw new HttpError(409, 'This escrow cannot be refunded.');
   setEscrow(e.id, 'refunded');
   escrowEvent(e.id, admin.id, 'refunded', listings.str(note, 500));
   push.notify({ userId: e.buyer_id, title: 'Escrow refunded', body: 'Your escrow payment is being refunded.', url: '/dashboard' });
@@ -389,5 +459,5 @@ function cancelEscrow(user, id) {
 module.exports = {
   DEMO, handlers, bankDetails, fulfil, start, verify, demoConfirm, demoInfo, webhook,
   quote, subscribe, subscriptionsFor, payInstallment,
-  createEscrow, escrowsFor, payEscrow, releaseEscrow, submitDelivery, completeRelease, completeRefund, disputeEscrow, refundEscrow, cancelEscrow,
+  createEscrow, escrowsFor, payEscrow, clearRisk, assessRisk, releaseEscrow, submitDelivery, completeRelease, completeRefund, disputeEscrow, refundEscrow, cancelEscrow,
 };

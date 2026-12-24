@@ -557,6 +557,11 @@ r.post('/admin/title-checks/:id/complete', requireRole('admin'), (req, res) => {
   res.json({ ok: true });
 });
 
+r.post('/admin/escrows/:id/risk-clear', requireRole('admin'), (req, res) => {
+  payments.clearRisk(req.user, num(req.params.id), (req.body || {}).note);
+  res.json({ ok: true });
+});
+
 r.post('/admin/escrows/:id/docs-checked', requireRole('admin'), (req, res) => {
   const e = db.prepare('SELECT * FROM escrows WHERE id = ?').get(num(req.params.id));
   if (!e) throw new HttpError(404, 'Escrow not found.');
