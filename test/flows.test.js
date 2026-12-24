@@ -835,3 +835,35 @@ test('sign-up needs only role, name and phone; password and email come later', a
   assert.equal((await client()('POST', '/api/auth/request-otp', { phone: '08077770003' })).status, 404);
   assert.equal((await client()('POST', '/api/auth/verify', { phone: '08077770003', code: '123456' })).status, 404);
 });
+
+test('public API lists active listings without contacts, exact addresses or private media', async () => {
+  const agentPhone = '08055550001';
+  const agentC = client(), pub = client();
+  const agentUser = await login(agentC, agentPhone, { name: 'API Agent', role: 'agent' });
+  db.prepare("UPDATE users SET verified = 1, kyc_status = 'approved' WHERE id = ?").run(agentUser.id);
+  const created = await agentC('POST', '/api/properties', { title: 'API test house', purpose: 'sale', type: 'house', price: 30000000, city: 'Kano', state: 'Kano', bedrooms: 2, contact_phone: agentPhone, address: '9 Secret Close', description: 'A lovely house.' });
+  const pid = created.body.id;
+  await agentC('POST', `/api/properties/${pid}/submit`);
+
+  const list = await pub('GET', '/api/v1/listings?city=Kano&limit=48');
+  assert.equal(list.status, 200);
+  const item = list.body.items.find((p) => p.id === pid);
+  assert.ok(item, 'active listing is in the public API');
+  const text = JSON.stringify(list.body);
+  assert.equal(text.includes('9 Secret Close'), false, 'exact address is not public');
+  assert.equal(text.includes(agentPhone), false, 'agent number is not public');
+  assert.equal('contact_phone' in item, false);
+  assert.equal('lat' in item || 'map_url' in item, false);
+  assert.equal(item.url, `${require('../server/config').BASE_URL}/p/${pid}`);
+
+  const one = await pub('GET', `/api/v1/listings/${pid}`);
+  assert.equal(one.status, 200);
+  assert.equal(one.body.title, 'API test house');
+
+  // Drafts are not public.
+  const draft = await agentC('POST', '/api/properties', { title: 'API draft', purpose: 'sale', type: 'house', price: 1000000, city: 'Kano', state: 'Kano', bedrooms: 1, contact_phone: agentPhone });
+  assert.equal((await pub('GET', `/api/v1/listings/${draft.body.id}`)).status, 404);
+
+  const docs = await pub('GET', '/api/v1');
+  assert.equal(docs.body.read_only, true);
+});

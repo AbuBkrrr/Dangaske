@@ -237,6 +237,37 @@ api.get('/me', (req, res) => {
 
 api.get('/properties', (req, res) => res.json(listings.search(req.query, req.user)));
 
+// ---------- Public read-only API (v1) ----------
+// Anonymous, rate limited, and limited to fields that are already public on the site.
+// Exact address, coordinates, full media and contact details are never included.
+const publicListing = (p) => ({
+  id: p.id, title: p.title, purpose: p.purpose, type: p.type, price: p.price,
+  state: p.state, city: p.city, area: p.area, bedrooms: p.bedrooms, bathrooms: p.bathrooms,
+  size_sqm: p.size_sqm, easy_buy: p.easy_buy, status: p.status, verified: p.verified,
+  featured: p.featured, new_dev: p.new_dev, published_at: p.published_at, sold_at: p.sold_at,
+  excerpt: p.excerpt, cover: p.cover, cover_thumb: p.cover_thumb,
+  image_count: p.image_count, video_count: p.video_count,
+  url: `${config.BASE_URL}/p/${p.id}`,
+});
+const v1 = auth.rateLimit('api-v1', 120, 60 * 1000);
+api.get('/v1', v1, (req, res) => res.json({
+  name: `${config.COMPANY} public listings API`, version: 1, read_only: true,
+  endpoints: {
+    'GET /api/v1/listings': 'Search. Query: q, purpose (sale|rent|shortlet), type, state, city, min, max, beds, easy, verified, new_dev, featured, sort (price_asc|price_desc), page, limit (max 48).',
+    'GET /api/v1/listings/:id': 'One listing.',
+  },
+  notes: 'Responses are JSON. Contact details and exact locations are not included. Rate limit: 120 requests per minute per IP.',
+}));
+api.get('/v1/listings', v1, (req, res) => {
+  const out = listings.search(req.query, null);
+  res.json({ total: out.total, page: out.page, pages: out.pages, items: out.items.map(publicListing) });
+});
+api.get('/v1/listings/:id', v1, (req, res) => {
+  const p = listings.mustGet(req.params.id);
+  if (!['active', 'sold'].includes(p.status)) throw new HttpError(404, 'Listing not found.');
+  res.json(publicListing(listings.present(p, null)));
+});
+
 api.get('/properties/:id', (req, res) => {
   const p = listings.mustGet(req.params.id);
   const visible = ['active', 'sold'].includes(p.status) || listings.canManage(req.user, p);
