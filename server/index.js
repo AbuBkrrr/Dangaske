@@ -521,9 +521,16 @@ api.get('/whatsapp/webhook', (req, res) => {
 });
 
 api.post('/whatsapp/webhook', (req, res) => {
-  if (!whatsapp.verifySignature(req.rawBody || Buffer.alloc(0), req.get('x-hub-signature-256'))) return res.sendStatus(401);
+  const raw = req.rawBody || Buffer.alloc(0);
+  const sig = req.get('x-hub-signature-256');
+  if (!whatsapp.verifySignature(raw, sig)) return res.sendStatus(401);
   res.sendStatus(200); // acknowledge immediately; work continues in the background
   whatsapp.handleWebhook(req.body || {});
+  // Pass the same signed request on to a second system sharing this number (e.g. wacrm).
+  if (config.WHATSAPP_CRM_WEBHOOK) {
+    fetch(config.WHATSAPP_CRM_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': sig || '' }, body: raw })
+      .catch((err) => console.error('WhatsApp CRM forward failed:', err.message));
+  }
 });
 
 // ---------- Admin ----------

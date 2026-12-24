@@ -942,3 +942,39 @@ test('admin-set rules: part payments and risk review hold escrows until admin cl
   setSetting('aml_block', '0');
   setSetting('partial_escrow_enabled', '0');
 });
+
+test('WhatsApp webhook is passed on, unchanged and signed, to a second system on the same number', async () => {
+  const http = require('http');
+  const crypto = require('crypto');
+  const config = require('../server/config');
+  const received = [];
+  const sink = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (c) => (data += c));
+    req.on('end', () => { received.push({ body: data, sig: req.headers['x-hub-signature-256'] }); res.end('ok'); });
+  });
+  await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+  const oldSecret = config.WHATSAPP_APP_SECRET, oldCrm = config.WHATSAPP_CRM_WEBHOOK;
+  config.WHATSAPP_APP_SECRET = 'fwd-test-secret';
+  try {
+    const payload = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+    const sig = 'sha256=' + crypto.createHmac('sha256', 'fwd-test-secret').update(payload).digest('hex');
+    const post = () => fetch(`${base}/api/whatsapp/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': sig }, body: payload });
+
+    config.WHATSAPP_CRM_WEBHOOK = '';
+    assert.equal((await post()).status, 200);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(received.length, 0, 'nothing forwarded when no CRM URL is set');
+
+    config.WHATSAPP_CRM_WEBHOOK = `http://127.0.0.1:${sink.address().port}/webhook`;
+    assert.equal((await post()).status, 200);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(received.length, 1);
+    assert.equal(received[0].body, payload);
+    assert.equal(received[0].sig, sig);
+  } finally {
+    config.WHATSAPP_APP_SECRET = oldSecret;
+    config.WHATSAPP_CRM_WEBHOOK = oldCrm;
+    sink.close();
+  }
+});
