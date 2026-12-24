@@ -58,7 +58,7 @@ The site name is set with `SITE_NAME` in `.env`, so it can be changed in one pla
 
 ## Run it
 
-Requires Node.js 20.12+ (and `ffmpeg` for video compression).
+Requires Node.js 22.13+ (the database uses the built-in `node:sqlite`) (and `ffmpeg` for video compression).
 
 ```bash
 npm install

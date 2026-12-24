@@ -31,9 +31,15 @@ const client = () => {
     return { status: res.status, body: json };
   };
 };
+// Sign up the way the site does: ask for a WhatsApp code (shown in demo mode), then register with it.
+async function signup(c, fields) {
+  const sc = await c('POST', '/api/auth/signup-code', { phone: fields.phone });
+  if (sc.status !== 200) return sc;
+  return c('POST', '/api/auth/register', { ...fields, code: sc.body.demo_code });
+}
 async function login(c, phone, extra = {}) {
   const pw = 'test-password-1';
-  const r = await c('POST', '/api/auth/register', { phone, password: pw, name: extra.name || 'Test User', role: extra.role || 'buyer', ref: extra.ref });
+  const r = await signup(c, { phone, password: pw, name: extra.name || 'Test User', role: extra.role || 'buyer', ref: extra.ref });
   if (r.status === 409) {
     const l = await c('POST', '/api/auth/login', { phone, password: pw });
     assert.equal(l.status, 200, JSON.stringify(l.body));
@@ -662,12 +668,13 @@ test('studio: photo order, views, Google Maps pins, WhatsApp location, test emai
 test('password sign-in replaces WhatsApp codes; admin verifies agents', async () => {
   const c = client();
   assert.equal((await c('POST', '/api/auth/register', { phone: '08066660009', password: 'short', name: 'Short Pw' })).status, 400);
-  assert.equal((await c('POST', '/api/auth/register', { phone: '08066660009', password: 'long-enough-1', name: 'Ola Trader' })).status, 200);
+  assert.equal((await signup(c, { phone: '08066660009', password: 'long-enough-1', name: 'Ola Trader' })).status, 200);
+  assert.equal((await c('POST', '/api/auth/signup-code', { phone: '08066660009' })).status, 409); // number already registered
   assert.equal((await c('POST', '/api/auth/register', { phone: '08066660009', password: 'long-enough-1', name: 'Dup' })).status, 409);
   assert.equal((await c('POST', '/api/auth/login', { phone: '08066660009', password: 'nope-nope' })).status, 400);
   assert.equal((await c('POST', '/api/auth/login', { phone: '08066660009', password: 'long-enough-1' })).status, 200);
   const w = await client();
-  const reg = await w('POST', '/api/auth/register', { phone: '08066661111', password: 'agent-pass-1', name: 'New Agent', role: 'agent' });
+  const reg = await signup(w, { phone: '08066661111', password: 'agent-pass-1', name: 'New Agent', role: 'agent' });
   assert.equal(reg.status, 200);
   const made = await w('POST', '/api/properties', { title: 'Waiting listing', price: 4000000, state: 'Kano', city: 'Kano' });
   assert.equal(made.status, 201); // posting is allowed before verification
@@ -733,7 +740,7 @@ test('markets page lists every state, counting listings by state', async () => {
 
 test('password login promotes a configured admin phone that was created as an agent', async () => {
   const c = client();
-  await c('POST', '/api/auth/register', { phone: '2348011111111', password: 'test-password-1', name: 'Boss', role: 'agent' });
+  await signup(c, { phone: '2348011111111', password: 'test-password-1', name: 'Boss', role: 'agent' });
   const { db: d } = require('../server/db');
   d.prepare("UPDATE users SET role = 'agent' WHERE phone = '2348011111111'").run();
   const r = await c('POST', '/api/auth/login', { phone: '2348011111111', password: 'test-password-1' });
@@ -775,4 +782,56 @@ test('public and members only ever see Dangaske contacts on listings and profile
   if (listed.contact_phone !== undefined) assert.equal(listed.contact_phone, '2348000099999'); // any contact shown is Dangaske's
   const shown = await buyerC('GET', `/api/properties/${pid}`);
   if (shown.body.contact_phone !== undefined) assert.equal(shown.body.contact_phone, '2348000099999');
+});
+
+test('sign-up needs the WhatsApp code sent to that number', async () => {
+  const c = client();
+  const phone = '08077770001';
+  const fields = { phone, password: 'whatsapp-pass-1', name: 'Code Checker' };
+  // No code, or a code that was never requested: refused.
+  assert.equal((await c('POST', '/api/auth/register', fields)).status, 400);
+  assert.equal((await c('POST', '/api/auth/register', { ...fields, code: '123456' })).status, 400);
+  const sc = await c('POST', '/api/auth/signup-code', { phone });
+  assert.equal(sc.status, 200);
+  assert.equal(sc.body.needs_code, true);
+  assert.match(sc.body.demo_code, /^\d{6}$/);
+  const wrong = sc.body.demo_code === '000000' ? '111111' : '000000';
+  assert.equal((await c('POST', '/api/auth/register', { ...fields, code: wrong })).status, 400);
+  assert.equal((await c('POST', '/api/auth/signup-code', { phone })).status, 429); // one code a minute
+  const ok = await c('POST', '/api/auth/register', { ...fields, code: sc.body.demo_code });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const { db: d } = require('../server/db');
+  assert.equal(d.prepare("SELECT phone_verified FROM users WHERE phone = '2348077770001'").get().phone_verified, 1);
+  // The code is single-use.
+  assert.equal((await client()('POST', '/api/auth/register', { phone: '08077770001', password: 'x-pass-1234', name: 'Again', code: sc.body.demo_code })).status, 409);
+  assert.equal((await anon('GET', '/api/me')).body.config.signup_code, true);
+});
+
+test('sign-up needs only role, name and phone; password and email come later', async () => {
+  const c = client();
+  const phone = '08077770002';
+  const sc = await c('POST', '/api/auth/signup-code', { phone });
+  const reg = await c('POST', '/api/auth/register', { phone, name: 'Quick Signup', role: 'agency', code: sc.body.demo_code });
+  assert.equal(reg.status, 200, JSON.stringify(reg.body));
+  assert.equal(reg.body.user.has_password, false);
+  assert.equal(reg.body.user.email, '');
+  assert.equal(reg.body.user.account_type, 'agency');
+  // No password yet: password sign-in explains what to do, a WhatsApp code works.
+  const other = client();
+  const pw = await other('POST', '/api/auth/login', { phone, password: 'anything-123' });
+  assert.equal(pw.status, 400);
+  assert.match(pw.body.error, /WhatsApp code/);
+  const otp = await other('POST', '/api/auth/request-otp', { phone });
+  assert.equal(otp.status, 200);
+  const v = await other('POST', '/api/auth/verify', { phone, code: otp.body.demo_code });
+  assert.equal(v.status, 200);
+  assert.equal(v.body.user.name, 'Quick Signup');
+  // First password needs no current one; after that the current one is required.
+  assert.equal((await other('POST', '/api/me/password', { password: 'first-pass-1' })).status, 200);
+  assert.equal((await other('POST', '/api/me/password', { password: 'second-pass-1' })).status, 400);
+  assert.equal((await client()('POST', '/api/auth/login', { phone, password: 'first-pass-1' })).status, 200);
+  assert.equal((await other('GET', '/api/me')).body.user.has_password, true);
+  // Codes are only for existing accounts; new numbers must sign up.
+  assert.equal((await client()('POST', '/api/auth/request-otp', { phone: '08077770003' })).status, 404);
+  assert.equal((await client()('POST', '/api/auth/verify', { phone: '08077770003', code: '123456' })).status, 404);
 });

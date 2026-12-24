@@ -24,7 +24,7 @@ cPanel → **Setup Node.js App** → **Create Application**:
 
 | Field | Value |
 | --- | --- |
-| Node.js version | 20 or newer (22 if offered) |
+| Node.js version | 22 (22.13 or newer) — the database uses Node's built-in SQLite |
 | Application mode | Production |
 | Application root | `dangaske` |
 | Application URL | `dangaskerealestate.com.ng` |
@@ -32,7 +32,8 @@ cPanel → **Setup Node.js App** → **Create Application**:
 
 Click **Create**. Then, on the same page, click **Run NPM Install** and wait for it to finish.
 
-> If NPM Install reports an error about `better-sqlite3` or `sharp`, the Node version is too old or the plan blocks
+> The database needs no native module (it uses Node's built-in `node:sqlite`). If NPM Install or the app log reports
+> an error about `sharp` (for example `GLIBC_... not found`), the Node version is too old or the plan blocks
 > native modules — open a WhoGoHost support ticket asking them to "allow native Node modules (node-gyp prebuilt
 > binaries) for my Node.js app", or move to their VPS.
 

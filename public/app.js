@@ -88,25 +88,48 @@
       <form id="fin" class="grid"><div><label for="lph">Phone number</label><input id="lph" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
         <div><label for="lpw">Password</label><input id="lpw" name="password" type="password" autocomplete="current-password" required></div>
         <button class="btn block">Sign in</button>
-        <p class="small" style="margin:6px 0 0"><a href="#" id="forgot">Forgot password?</a></p></form>
+        <p class="small" style="margin:6px 0 0"><a href="#" id="usecode">Sign in with a WhatsApp code instead</a> · <a href="#" id="forgot">Forgot password?</a></p></form>
+      <form id="fcd" class="grid" hidden><p class="small muted" style="margin:0">We will send a 6-digit code to your WhatsApp.</p>
+        <div><label for="cph">Phone number</label><input id="cph" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
+        <div id="cstep2" hidden><label for="ccd">6-digit code</label><input id="ccd" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
+        <button class="btn block" id="cbtn">Send code on WhatsApp</button>
+        <p class="small" style="margin:6px 0 0"><a href="#" id="usepw">← Sign in with password</a></p></form>
       <form id="frs" class="grid" hidden><p class="small muted" style="margin:0">Enter your phone number. If it has a confirmed email address, we will send a reset code to it.</p>
         <div><label for="rp">Phone number</label><input id="rp" name="phone" type="tel" inputmode="tel" required></div><button class="btn block" id="rsend">Send reset code</button>
         <div id="rstep2" hidden><div><label for="rc">6-digit code</label><input id="rc" name="code" inputmode="numeric" maxlength="6"></div><div><label for="rnp">New password <span class="small muted">(at least 8 characters)</span></label><input id="rnp" name="password" type="password" minlength="8" autocomplete="new-password"></div><button class="btn block gold">Set new password</button></div>
         <p class="small"><a href="#" id="noemail">No email on this account? Ask an admin to reset it</a></p>
         <p class="small"><a href="#" id="backin">← Back to sign in</a></p></form>
-      <form id="fup" class="grid" hidden><div><label for="un">Full name</label><input id="un" name="name" autocomplete="name" required maxlength="80"></div>
+      <form id="fup" class="grid" hidden><div><label for="ur">I am a</label><select id="ur" name="role">${[['buyer', 'Buyer / tenant / investor'], ['agent', 'Agent / property owner'], ['agency', 'Real estate agency'], ['developer', 'Developer'], ['service', 'Service provider (lawyer, surveyor…)']].map(([v, t]) => `<option value="${v}"${v === (DG.presetRole || 'buyer') ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div><label for="un">Full name</label><input id="un" name="name" autocomplete="name" required maxlength="80"></div>
         <div><label for="up">Phone number</label><input id="up" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
-        <div><label for="ur">I am a</label><select id="ur" name="role">${[['buyer', 'Buyer / tenant / investor'], ['agent', 'Agent / property owner'], ['agency', 'Real estate agency'], ['developer', 'Developer'], ['service', 'Service provider (lawyer, surveyor…)']].map(([v, t]) => `<option value="${v}"${v === (DG.presetRole || 'buyer') ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
-        <div><label for="ue">Email <span class="small muted">(optional, for receipts and alerts)</span></label><input id="ue" name="email" type="email" autocomplete="email" maxlength="200"></div>
-        <div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
-        <button class="btn block">Create account</button>
-        <p class="small muted">Agents, agencies, developers and service providers can post right away. Each listing goes live once our team verifies the account.</p></form>`);
+        ${S.cfg.signup_code === false ? `<div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>` : ''}
+        <div id="ucode" hidden><label for="uc">6-digit code sent to your WhatsApp</label><input id="uc" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"><p class="small"><a href="#" id="uresend">Change number or send a new code</a></p></div>
+        <button class="btn block" id="ubtn">${S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp'}</button>
+        <p class="small muted">We verify your number on WhatsApp. You can add your email, a password and other details on your profile after signing up.</p></form>`);
     m.querySelectorAll('input[type="password"]').forEach(pwToggle);
     m.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => {
       const up = b.dataset.t === 'up';
       m.querySelectorAll('[data-t]').forEach((x) => x.classList.toggle('on', x === b));
-      $('#fin', m).hidden = up; $('#fup', m).hidden = !up;
+      $('#fin', m).hidden = up; $('#fup', m).hidden = !up; $('#fcd', m).hidden = true; $('#frs', m).hidden = true;
     }));
+    const codeLogin = (on) => { $('#fin', m).hidden = on; $('#fcd', m).hidden = !on; if (on) { $('#cph', m).value = $('#lph', m).value; $('#cph', m).focus(); } };
+    $('#usecode', m).addEventListener('click', (ev) => { ev.preventDefault(); codeLogin(true); });
+    $('#usepw', m).addEventListener('click', (ev) => { ev.preventDefault(); codeLogin(false); });
+    $('#fcd', m).addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const f = formData(ev.target);
+      busy($('#cbtn', m), async () => {
+        if ($('#cstep2', m).hidden) {
+          const r = await api('/auth/request-otp', { method: 'POST', body: { phone: f.phone } });
+          $('#cstep2', m).hidden = false; $('#ccd', m).required = true; $('#cph', m).readOnly = true; $('#cbtn', m).textContent = 'Sign in';
+          toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp.');
+          if (r.demo_code) $('#ccd', m).value = r.demo_code;
+          $('#ccd', m).focus();
+          return;
+        }
+        finish((await api('/auth/verify', { method: 'POST', body: f })).user);
+      });
+    });
     $('#fin', m).addEventListener('submit', (ev) => {
       ev.preventDefault();
       busy($('button', ev.target), async () => { finish((await api('/auth/login', { method: 'POST', body: formData(ev.target) })).user); });
@@ -140,12 +163,31 @@
         if (r.demo_code) $('#rc', m).value = r.demo_code;
       });
     });
+    // Sign-up is two steps: send a code to the number on WhatsApp, then create the account with it.
+    const codeStep = (on) => {
+      $('#ucode', m).hidden = !on; $('#uc', m).required = on; $('#up', m).readOnly = on;
+      $('#ubtn', m).textContent = on || S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp';
+      if (!on) $('#uc', m).value = '';
+    };
+    $('#uresend', m).addEventListener('click', (ev) => { ev.preventDefault(); codeStep(false); $('#up', m).focus(); });
     $('#fup', m).addEventListener('submit', (ev) => {
       ev.preventDefault();
-      busy($('button', ev.target), async () => {
+      busy($('#ubtn', m), async () => {
         const body = { ...formData(ev.target), ref: DG.ref ? DG.ref() : '' };
-        finish((await api('/auth/register', { method: 'POST', body })).user);
-        if (['agent', 'agency', 'developer', 'service'].includes(body.role)) go('/studio');
+        if ($('#ucode', m).hidden) {
+          const r = await api('/auth/signup-code', { method: 'POST', body: { phone: body.phone } });
+          if (r.needs_code) {
+            codeStep(true);
+            toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp. Enter it to finish.');
+            if (r.demo_code) $('#uc', m).value = r.demo_code;
+            $('#uc', m).focus();
+            return;
+          }
+        }
+        const user = (await api('/auth/register', { method: 'POST', body })).user;
+        finish(user);
+        if (!user.has_password || !user.email) { go('/dashboard'); toast('Account created. Add a password and your email on your profile.'); }
+        else if (['agent', 'agency', 'developer', 'service'].includes(body.role)) go('/studio');
       });
     });
   }

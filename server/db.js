@@ -1,5 +1,5 @@
 const path = require('path');
-const Database = require('better-sqlite3');
+const Database = require('./sqlite');
 const config = require('./config');
 
 const db = new Database(path.join(config.DATA_DIR, 'dangida.sqlite'));
