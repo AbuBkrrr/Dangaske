@@ -110,3 +110,7 @@ Responses never include contact details, exact addresses, coordinates or media b
 
 - **Part payments** (off by default): when on, a buyer can pay an escrow in parts by bank transfer or card. Each part payment must be at least the set percentage of the price, and the escrow is funded when the total is paid. Part-funded escrows hold the property and can be released or refunded only by admin. PayScrow does not support part payments yet.
 - **Risk checks** (off by default): each escrow gets a score from admin-set rules: high-value amount, new account, buyer not identity-verified, and too many open escrows. Scores at or above the review level alert admin. With "Hold flagged escrows" on, the buyer cannot pay until admin clicks **Clear review**. These are simple rules, not a substitute for a compliance review.
+
+## Sharing one WhatsApp number with a CRM
+
+Meta sends every incoming message to one webhook. To let a second system on the same number (such as wacrm) see the same messages, set `WHATSAPP_CRM_WEBHOOK` to that system's webhook URL. The site passes each signed request on unchanged. Leave it empty to turn this off.

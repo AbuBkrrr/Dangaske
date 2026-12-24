@@ -28,6 +28,8 @@ const config = {
   WHATSAPP_VERIFY_TOKEN: env.WHATSAPP_VERIFY_TOKEN || '',
   WHATSAPP_APP_SECRET: env.WHATSAPP_APP_SECRET || '',
   WHATSAPP_OTP_TEMPLATE: env.WHATSAPP_OTP_TEMPLATE || '',
+  // Optional: a second system on the same WhatsApp number (e.g. wacrm) gets a copy of every incoming webhook.
+  WHATSAPP_CRM_WEBHOOK: env.WHATSAPP_CRM_WEBHOOK || '',
   WHATSAPP_OTP_TEMPLATE_LANG: env.WHATSAPP_OTP_TEMPLATE_LANG || 'en',
 
   PAYSTACK_SECRET_KEY: env.PAYSTACK_SECRET_KEY || '',
