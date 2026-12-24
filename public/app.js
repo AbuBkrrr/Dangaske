@@ -58,6 +58,26 @@
   const closeModal = () => { $('#modal').hidden = true; $('#modal').innerHTML = ''; };
   $('#modal').addEventListener('click', (ev) => { if (ev.target.id === 'modal' || ev.target.closest('[data-close]')) closeModal(); });
 
+  // Adds a Show/Hide button to a password input so people can check what they typed.
+  function pwToggle(inp) {
+    const wrap = document.createElement('div');
+    wrap.className = 'pw-wrap';
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.appendChild(inp);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-eye';
+    btn.textContent = 'Show';
+    btn.setAttribute('aria-label', 'Show password');
+    btn.addEventListener('click', () => {
+      const hidden = inp.type === 'password';
+      inp.type = hidden ? 'text' : 'password';
+      btn.textContent = hidden ? 'Hide' : 'Show';
+      btn.setAttribute('aria-label', hidden ? 'Hide password' : 'Show password');
+    });
+    wrap.appendChild(btn);
+  }
+
   function openLogin(then) {
     const finish = (user) => {
       S.user = user; closeModal(); toast(`Welcome${user.name ? ', ' + user.name : ''}!`);
@@ -81,6 +101,7 @@
         <div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
         <button class="btn block">Create account</button>
         <p class="small muted">Agents, agencies, developers and service providers can post right away. Each listing goes live once our team verifies the account.</p></form>`);
+    m.querySelectorAll('input[type="password"]').forEach(pwToggle);
     m.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => {
       const up = b.dataset.t === 'up';
       m.querySelectorAll('[data-t]').forEach((x) => x.classList.toggle('on', x === b));

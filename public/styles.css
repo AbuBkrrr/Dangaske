@@ -239,3 +239,9 @@ a.stepc { text-decoration: none; color: inherit; } a.stepc.on { border-color: va
 .tabs a { padding: 10px 14px; color: var(--muted); text-decoration: none; border-bottom: 3px solid transparent; margin-bottom: -2px; font-weight: 600; }
 .tabs a.on { color: var(--green); border-color: var(--gold-2); }
 a.card { text-decoration: none; color: inherit; }
+
+/* Show/Hide toggle on password fields */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 64px; }
+.pw-eye { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: 0; padding: 4px 6px; color: inherit; opacity: .75; font-size: 13px; font-weight: 600; cursor: pointer; }
+.pw-eye:hover, .pw-eye:focus-visible { opacity: 1; }
