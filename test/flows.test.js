@@ -867,3 +867,78 @@ test('public API lists active listings without contacts, exact addresses or priv
   const docs = await pub('GET', '/api/v1');
   assert.equal(docs.body.read_only, true);
 });
+
+test('admin-set rules: part payments and risk review hold escrows until admin clears them', async () => {
+  const { setSetting } = require('../server/db');
+  const newAgent = async (phone) => {
+    const c = client();
+    const u = await login(c, phone, { name: `Rules agent ${phone}`, role: 'agent' });
+    db.prepare("UPDATE users SET verified = 1, kyc_status = 'approved' WHERE id = ?").run(u.id);
+    return c;
+  };
+  const listing = async (c, phone, price) => {
+    const r = await c('POST', '/api/properties', { title: `Rules house ${price}`, purpose: 'sale', type: 'house', price, city: 'Kano', state: 'Kano', bedrooms: 2, contact_phone: phone });
+    await c('POST', `/api/properties/${r.body.id}/submit`);
+    return r.body.id;
+  };
+  const verifiedBuyer = async (phone) => {
+    const c = client();
+    const u = await login(c, phone, { name: `Rules buyer ${phone}` });
+    db.prepare("UPDATE users SET kyc_status = 'approved', created_at = datetime('now','-400 days') WHERE id = ?").run(u.id);
+    return c;
+  };
+
+  // Part payments: off by default, then on with a 30% minimum.
+  setSetting('aml_enabled', '0');
+  setSetting('partial_escrow_enabled', '0');
+  const ag1 = await newAgent('08066660001');
+  const pid1 = await listing(ag1, '08066660001', 10000000);
+  const b1 = await verifiedBuyer('08066660002');
+  const e1 = await b1('POST', `/api/properties/${pid1}/escrow`, { amount: 10000000 });
+  const due = e1.body.amount + e1.body.fee - e1.body.credit;
+  assert.equal((await b1('POST', `/api/escrows/${e1.body.id}/pay`, { amount: 3500000 })).status, 409); // partial off
+  setSetting('partial_escrow_enabled', '1');
+  setSetting('partial_escrow_min_pct', '30');
+  assert.equal((await b1('POST', `/api/escrows/${e1.body.id}/pay`, { amount: 1000000 })).status, 400); // below minimum
+  const part = await b1('POST', `/api/escrows/${e1.body.id}/pay`, { amount: 3500000 });
+  assert.ok(part.body.reference);
+  await b1('POST', `/api/payments/demo/${part.body.reference}`);
+  let row = db.prepare('SELECT status, paid FROM escrows WHERE id = ?').get(e1.body.id);
+  assert.equal(row.status, 'partially_funded');
+  assert.equal(row.paid, 3500000);
+  // The property stays held while part-funded, so another buyer cannot open escrow.
+  const other = await verifiedBuyer('08066660003');
+  assert.equal((await other('POST', `/api/properties/${pid1}/escrow`, { amount: 10000000 })).status, 409);
+  // The buyer pays the balance (no amount sent), and the escrow becomes funded.
+  const balance = await b1('POST', `/api/escrows/${e1.body.id}/pay`);
+  await b1('POST', `/api/payments/demo/${balance.body.reference}`);
+  row = db.prepare('SELECT status, paid FROM escrows WHERE id = ?').get(e1.body.id);
+  assert.equal(row.status, 'funded');
+  assert.equal(row.paid, due);
+  setSetting('partial_escrow_enabled', '0');
+
+  // Risk checks: a large escrow from a new, unverified buyer is held until admin clears it.
+  setSetting('aml_enabled', '1');
+  setSetting('aml_block', '1');
+  setSetting('aml_review_score', '50');
+  setSetting('aml_high_value', '5000000');
+  setSetting('aml_new_account_days', '7');
+  const ag2 = await newAgent('08066660004');
+  const pid2 = await listing(ag2, '08066660004', 20000000);
+  const newBuyer = client();
+  await login(newBuyer, '08066660005', { name: 'Risky buyer' });
+  const e2 = await newBuyer('POST', `/api/properties/${pid2}/escrow`, { amount: 20000000 });
+  const flagged = db.prepare('SELECT risk_score, risk_flags, risk_cleared FROM escrows WHERE id = ?').get(e2.body.id);
+  assert.ok(flagged.risk_score >= 50, `score ${flagged.risk_score}`);
+  assert.match(flagged.risk_flags, /High-value/);
+  assert.match(flagged.risk_flags, /not identity-verified/);
+  assert.equal((await newBuyer('POST', `/api/escrows/${e2.body.id}/pay`)).status, 409); // held
+  assert.equal((await newBuyer('POST', `/api/escrows/${e2.body.id}/pay`)).status, 409);
+  assert.equal((await admin('POST', `/api/admin/escrows/${e2.body.id}/risk-clear`, { note: 'Checked ID' })).status, 200);
+  assert.ok((await newBuyer('POST', `/api/escrows/${e2.body.id}/pay`)).body.reference);
+
+  // Turning risk checks off leaves escrows alone.
+  setSetting('aml_enabled', '0');
+  setSetting('aml_block', '0');
+  setSetting('partial_escrow_enabled', '0');
+});
