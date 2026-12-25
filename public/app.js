@@ -78,6 +78,28 @@
     wrap.appendChild(btn);
   }
 
+  // WhatsApp verification by message: a button opens WhatsApp with the message ready; this page
+  // signs in by itself when it arrives (checks every 2.5 s, and at once when Sir comes back to the tab).
+  function waWait(r, place, onUser) {
+    place.innerHTML = `<p class="small" style="margin:0 0 8px">Tap the button, then press <b>Send</b> in WhatsApp. This page continues by itself.</p>
+      <a class="btn block gold" href="${e(r.wa_link)}" target="_blank" rel="noopener">Verify on WhatsApp</a>
+      <p class="small muted" style="margin:8px 0 0" id="wawait">Waiting for your WhatsApp message…</p>`;
+    place.hidden = false;
+    let done = false, timer;
+    const check = async () => {
+      if (done || !document.body.contains(place)) return;
+      clearTimeout(timer);
+      try {
+        const st = await api('/auth/wa-poll', { method: 'POST', body: { pending: r.pending } });
+        if (st.user) { done = true; document.removeEventListener('visibilitychange', check); onUser(st.user, st.kind); return; }
+        if (st.expired) { $('#wawait', place).textContent = 'This took too long. Close this window and start again.'; return; }
+      } catch { /* keep waiting */ }
+      timer = setTimeout(check, 2500);
+    };
+    document.addEventListener('visibilitychange', check);
+    timer = setTimeout(check, 2500);
+  }
+
   function openLogin(then) {
     const finish = (user) => {
       S.user = user; closeModal(); toast(`Welcome${user.name ? ', ' + user.name : ''}!`);
@@ -88,8 +110,8 @@
       <form id="fin" class="grid"><div><label for="lph">Phone number</label><input id="lph" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
         <div><label for="lpw">Password</label><input id="lpw" name="password" type="password" autocomplete="current-password" required></div>
         <button class="btn block">Sign in</button>
-        <p class="small" style="margin:6px 0 0"><a href="#" id="usecode">Sign in with a WhatsApp code instead</a> · <a href="#" id="forgot">Forgot password?</a></p></form>
-      <form id="fcd" class="grid" hidden><p class="small muted" style="margin:0">We will send a 6-digit code to your WhatsApp.</p>
+        <p class="small" style="margin:6px 0 0"><a href="#" id="usecode">${S.cfg.wa_verify === 'inbound' ? 'Sign in with WhatsApp instead' : 'Sign in with a WhatsApp code instead'}</a> · <a href="#" id="forgot">Forgot password?</a></p></form>
+      <form id="fcd" class="grid" hidden><p class="small muted" style="margin:0">${S.cfg.wa_verify === 'inbound' ? 'Verify with one WhatsApp message, no password needed.' : 'We will send a 6-digit code to your WhatsApp.'}</p>
         <div><label for="cph">Phone number</label><input id="cph" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
         <div id="cstep2" hidden><label for="ccd">6-digit code</label><input id="ccd" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
         <button class="btn block" id="cbtn">Send code on WhatsApp</button>
@@ -102,10 +124,13 @@
       <form id="fup" class="grid" hidden><div><label for="ur">I am a</label><select id="ur" name="role">${[['buyer', 'Buyer / tenant / investor'], ['agent', 'Agent / property owner'], ['agency', 'Real estate agency'], ['developer', 'Developer'], ['service', 'Service provider (lawyer, surveyor…)']].map(([v, t]) => `<option value="${v}"${v === (DG.presetRole || 'buyer') ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
         <div><label for="un">Full name</label><input id="un" name="name" autocomplete="name" required maxlength="80"></div>
         <div><label for="up">Phone number</label><input id="up" name="phone" type="tel" inputmode="tel" autocomplete="tel" required></div>
-        ${S.cfg.signup_code === false ? `<div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>` : ''}
+        ${S.cfg.wa_verify === 'inbound' ? `<div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>
+        <div><label for="uwa">WhatsApp number for verification <span class="small muted">(leave empty if same as phone)</span></label><input id="uwa" name="whatsapp" type="tel" inputmode="tel"></div>
+        <div id="uwait" hidden></div>` : ''}
+        ${S.cfg.signup_code === false && S.cfg.wa_verify !== 'inbound' ? `<div><label for="uw">Password <span class="small muted">(at least 8 characters)</span></label><input id="uw" name="password" type="password" autocomplete="new-password" minlength="8" required></div>` : ''}
         <div id="ucode" hidden><label for="uc">6-digit code sent to your WhatsApp</label><input id="uc" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"><p class="small"><a href="#" id="uresend">Change number or send a new code</a></p></div>
-        <button class="btn block" id="ubtn">${S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp'}</button>
-        <p class="small muted">We verify your number on WhatsApp. You can add your email, a password and other details on your profile after signing up.</p></form>`);
+        <button class="btn block" id="ubtn">${S.cfg.wa_verify === 'inbound' ? 'Create account' : S.cfg.signup_code === false ? 'Create account' : 'Send code on WhatsApp'}</button>
+        <p class="small muted">${S.cfg.wa_verify === 'inbound' ? 'We verify your WhatsApp number with one message. You can add your email and other details on your profile later.' : 'We verify your number on WhatsApp. You can add your email, a password and other details on your profile after signing up.'}</p></form>`);
     m.querySelectorAll('input[type="password"]').forEach(pwToggle);
     m.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => {
       const up = b.dataset.t === 'up';
@@ -121,6 +146,12 @@
       busy($('#cbtn', m), async () => {
         if ($('#cstep2', m).hidden) {
           const r = await api('/auth/request-otp', { method: 'POST', body: { phone: f.phone } });
+          if (r.mode === 'inbound') {
+            $('#cph', m).readOnly = true; $('#cbtn', m).hidden = true;
+            let w = $('#cwait', m); if (!w) { w = document.createElement('div'); w.id = 'cwait'; $('#cstep2', m).after(w); }
+            waWait(r, w, (user) => finish(user));
+            return;
+          }
           $('#cstep2', m).hidden = false; $('#ccd', m).required = true; $('#cph', m).readOnly = true; $('#cbtn', m).textContent = 'Sign in';
           toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp.');
           if (r.demo_code) $('#ccd', m).value = r.demo_code;
@@ -174,6 +205,16 @@
       ev.preventDefault();
       busy($('#ubtn', m), async () => {
         const body = { ...formData(ev.target), ref: DG.ref ? DG.ref() : '' };
+        if (S.cfg.wa_verify === 'inbound') {
+          const r = await api('/auth/wa-signup', { method: 'POST', body });
+          ev.target.querySelectorAll('input,select').forEach((x) => { x.readOnly = true; });
+          $('#ubtn', m).hidden = true;
+          waWait(r, $('#uwait', m), (user) => {
+            finish(user);
+            go(['agent', 'agency', 'developer', 'service'].includes(body.role) ? '/studio' : '/dashboard');
+          });
+          return;
+        }
         if ($('#ucode', m).hidden) {
           const r = await api('/auth/signup-code', { method: 'POST', body: { phone: body.phone } });
           if (r.needs_code) {
@@ -651,6 +692,12 @@
     const me = await api('/me');
     S.user = me.user; S.cfg = me.config;
     if (soft) return;
+    const magic = new URLSearchParams(location.search).get('login');
+    if (magic) {  // the one-time link from the WhatsApp welcome message: straight into the account
+      history.replaceState(null, '', '/dashboard');
+      try { S.user = (await api('/auth/magic', { method: 'POST', body: { token: magic } })).user; }
+      catch (err) { setTimeout(() => toast(err.message, true), 300); history.replaceState(null, '', '/'); }
+    }
     await refreshNotifs(); renderUser(); setupTranslate(); DG.onBoot.forEach((fn) => fn());
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
     render();

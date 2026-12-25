@@ -11,6 +11,7 @@ const media = require('./media');
 const payments = require('./payments');
 const push = require('./push');
 const whatsapp = require('./whatsapp');
+const waverify = require('./waverify');
 const mail = require('./mail');
 
 const app = express();
@@ -57,6 +58,10 @@ api.post('/auth/request-otp', auth.rateLimit('otp', 8, 15 * 60 * 1000), async (r
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
   if (!db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(404, 'No account uses this number. Create an account first.');
+  if (whatsapp.otpMode() === 'inbound') {
+    const u = db.prepare('SELECT id, whatsapp FROM users WHERE phone = ?').get(phone);
+    return res.json(await waverify.start('login', phone, u.whatsapp || phone, { user_id: u.id }, whatsapp.verifyLink));
+  }
   const code = auth.createOtp(phone);
   // The code goes to WhatsApp and, for members with a verified email address, to their email too.
   const known = db.prepare('SELECT email, email_verified FROM users WHERE phone = ?').get(phone);
@@ -95,6 +100,55 @@ api.post('/auth/verify', auth.rateLimit('verify', 20, 15 * 60 * 1000), (req, res
 // In production with no WhatsApp keys set yet there is no way to deliver a code, so sign-up
 // falls back to no code (the admin Integrations panel shows WhatsApp as not connected).
 const SIGNUP_NEEDS_CODE = config.WHATSAPP_LIVE || !config.PRODUCTION;
+
+// ---- WhatsApp verification by message (live WhatsApp, no approved code template yet) ----
+function newAccount(phone, wa, d) {
+  const role = ['buyer', 'agent', 'agency', 'developer', 'service'].includes(d.role) ? d.role : 'buyer';
+  const pro = role !== 'buyer';
+  const user = auth.upsertUser(phone, { name: d.name, role: pro ? 'agent' : 'buyer' });
+  db.prepare('UPDATE users SET password_hash = ?, account_type = ?, email = ?, email_verified = 0, phone_verified = 1, whatsapp = ? WHERE id = ?')
+    .run(d.password_hash || '', pro ? role : 'individual', d.email || '', wa, user.id);
+  experience.applyReferral(user, d.ref);
+  audit(user.id, 'signup');
+  return user.id;
+}
+waverify.hooks.createUser = newAccount;
+
+api.post('/auth/wa-signup', auth.rateLimit('wa-signup', 25, 15 * 60 * 1000), async (req, res) => {
+  if (whatsapp.otpMode() !== 'inbound') throw new HttpError(400, 'Use the code sign-up.');
+  const phone = auth.normalizePhone(req.body.phone);
+  if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
+  const wa = req.body.whatsapp ? auth.normalizePhone(req.body.whatsapp) : phone;
+  if (!wa) throw new HttpError(400, 'Enter a valid WhatsApp number.');
+  const name = String(req.body.name || '').trim().slice(0, 80);
+  if (name.length < 2) throw new HttpError(400, 'Enter your full name.');
+  const password = String(req.body.password || '');
+  if (password.length < 8) throw new HttpError(400, 'Choose a password of at least 8 characters.');
+  if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(409, 'This number already has an account. Sign in instead.');
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (email && !mail.valid(email)) throw new HttpError(400, 'Enter a valid email address, or leave it empty.');
+  const data = { name, role: req.body.role, email, ref: req.body.ref, password_hash: auth.hashPassword(password) };
+  try {
+    res.json(await waverify.start('signup', phone, wa, data, whatsapp.verifyLink));
+  } catch (e) {
+    console.error(e.message);
+    throw new HttpError(502, 'WhatsApp verification is not available right now. Please try again shortly.');
+  }
+});
+
+// The waiting page checks with its secret; when the WhatsApp message has arrived it is signed in.
+api.post('/auth/wa-poll', auth.rateLimit('wa-poll', 600, 15 * 60 * 1000), (req, res) => {
+  const r = waverify.poll(String(req.body.pending || ''), res);
+  if (!r.user_id) return res.json(r);
+  res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(r.user_id)), kind: r.kind });
+});
+
+// The one-time link in the WhatsApp welcome message.
+api.post('/auth/magic', auth.rateLimit('magic', 30, 15 * 60 * 1000), (req, res) => {
+  const id = waverify.useLink(String(req.body.token || ''), res);
+  audit(id, 'login (WhatsApp link)');
+  res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id)) });
+});
 
 // Step 1 of sign-up: send the code. Refuses numbers that already have an account.
 api.post('/auth/signup-code', auth.rateLimit('signup-code', 25, 15 * 60 * 1000), async (req, res) => {
@@ -218,6 +272,7 @@ api.get('/me', (req, res) => {
       vapid_public_key: push.publicKey,
       payments_demo: payments.DEMO,
       signup_code: SIGNUP_NEEDS_CODE,
+      wa_verify: whatsapp.otpMode(),
       default_unlock_fee: Number(s.default_unlock_fee),
       escrow_fee_pct: Number(s.escrow_fee_pct),
       partial_escrow_enabled: s.partial_escrow_enabled === '1', partial_escrow_min_pct: Number(s.partial_escrow_min_pct),
