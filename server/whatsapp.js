@@ -291,20 +291,18 @@ async function handleMessage(msg) {
   const said = msg.type === 'text' ? String(msg.text.body || '') : '';
   const vcode = said.match(/verify[^0-9]*(\d{6})\b/i);
   if (vcode) {
-    const ok = require('./auth').confirmInbound(phone, vcode[1]);
-    await sendText(phone, ok
-      ? `✅ Your number is verified. Go back to ${config.SITE_NAME} to continue - it finishes by itself.`
-      : 'That code has expired or does not match this number. Go back to the website and tap "Verify on WhatsApp" again.');
+    const reply = require('./waverify').confirm(phone, vcode[1]);
+    await sendText(phone, reply || 'That code has expired or does not match this WhatsApp number. Go back to the website and tap "Verify on WhatsApp" again.');
     return;
   }
 
-  let user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+  let user = db.prepare('SELECT * FROM users WHERE phone = ? OR whatsapp = ? ORDER BY phone = ? DESC').get(phone, phone, phone);
   if (!user && config.ADMIN_PHONES.includes(phone)) {
     db.prepare("INSERT INTO users(phone, name, role) VALUES(?, ?, 'admin')").run(phone, config.COMPANY);
     user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
   }
   if (!user || user.suspended || !['admin', 'agent'].includes(user.role)) {
-    await sendText(phone, `Welcome to ${config.SITE_NAME} by ${config.COMPANY}.\nBrowse properties, easy-buy plans and escrow at ${config.BASE_URL}\n\nListing by WhatsApp is available to registered agents - sign up on the website as an agent first.`);
+    await sendText(phone, `Welcome to ${config.SITE_NAME}.\nBrowse properties, easy-buy plans and other plans at ${config.BASE_URL}\n\nAgents: sign up on the website as an agent to post listings from WhatsApp.`);
     return;
   }
 

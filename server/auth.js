@@ -49,7 +49,6 @@ function createOtp(phone) {
 function checkOtp(phone, code) {
   const row = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
   if (!row || row.expires_at < Date.now()) throw new HttpError(400, 'Code expired. Request a new one.');
-  if (row.inbound && !row.confirmed) throw new HttpError(400, 'We have not received your WhatsApp message yet. Tap "Verify on WhatsApp", press Send, then try again.');
   if (row.attempts >= OTP_MAX_ATTEMPTS) throw new HttpError(429, 'Too many wrong attempts. Request a new code.');
   const given = Buffer.from(sha(`${phone}:${String(code || '').trim()}`));
   const ok = crypto.timingSafeEqual(given, Buffer.from(row.code_hash));
@@ -59,22 +58,6 @@ function checkOtp(phone, code) {
   }
   db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
 }
-
-/** "Send us the code" verification: the member messages the code to the business number. */
-function markInbound(phone) {
-  db.prepare('UPDATE otps SET inbound = 1, confirmed = 0 WHERE phone = ?').run(phone);
-}
-
-/** A WhatsApp message arrived from `phone` with `code` in it: confirm that number if the code matches. */
-function confirmInbound(phone, code) {
-  const row = db.prepare('SELECT * FROM otps WHERE phone = ?').get(phone);
-  if (!row || !row.inbound || row.expires_at < Date.now()) return false;
-  const ok = crypto.timingSafeEqual(Buffer.from(sha(`${phone}:${code}`)), Buffer.from(row.code_hash));
-  if (ok) db.prepare('UPDATE otps SET confirmed = 1 WHERE phone = ?').run(phone);
-  return ok;
-}
-
-const inboundConfirmed = (phone) => Boolean(db.prepare('SELECT confirmed FROM otps WHERE phone = ? AND inbound = 1').get(phone)?.confirmed);
 
 function upsertUser(phone, { name, role } = {}) {
   const isAdmin = config.ADMIN_PHONES.includes(phone);
@@ -172,6 +155,6 @@ function checkPassword(pw, stored) {
 
 module.exports = {
   hashPassword, checkPassword,
-  HttpError, normalizePhone, createOtp, checkOtp, markInbound, confirmInbound, inboundConfirmed, upsertUser, createSession, destroySession,
+  HttpError, normalizePhone, createOtp, checkOtp, upsertUser, createSession, destroySession,
   loadUser, requireAuth, requireRole, requireVerifiedPro, needKyc, rateLimit,
 };

@@ -207,8 +207,14 @@ const addColumn = (table, name, ddl) => {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
 };
 addColumn('escrows', 'paid', 'INTEGER NOT NULL DEFAULT 0');
-addColumn('otps', 'inbound', 'INTEGER NOT NULL DEFAULT 0');   // 1 = the member must send the code to us on WhatsApp
-addColumn('otps', 'confirmed', 'INTEGER NOT NULL DEFAULT 0'); // 1 = that message arrived from this number
+addColumn('users', 'whatsapp', "TEXT NOT NULL DEFAULT ''");   // WhatsApp number proven at sign-up (may differ from phone)
+db.exec(`
+CREATE TABLE IF NOT EXISTS wa_pending (          -- waiting for "Verify my number ...: 123456" from WhatsApp
+  id_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, phone TEXT NOT NULL, whatsapp TEXT NOT NULL,
+  code_hash TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', expires_at INTEGER NOT NULL, user_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS magic_links (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+`);
 addColumn('escrows', 'risk_score', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('escrows', 'risk_flags', "TEXT NOT NULL DEFAULT ''");
 addColumn('escrows', 'risk_cleared', 'INTEGER NOT NULL DEFAULT 0');
