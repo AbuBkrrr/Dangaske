@@ -53,11 +53,32 @@ api.use((req, res, next) => {
 
 // ---------- Auth: phone number + WhatsApp verification ----------
 
+// No approved code template yet: the member sends the code to the business number instead.
+async function inboundStep(phone, code) {
+  auth.markInbound(phone);
+  let link;
+  try {
+    link = await whatsapp.verifyLink(code);
+  } catch (e) {
+    console.error(e.message);
+    db.prepare('DELETE FROM otps WHERE phone = ?').run(phone);
+    throw new HttpError(502, 'WhatsApp verification is not available right now. Please try again shortly.');
+  }
+  return { ok: true, phone, needs_code: true, mode: 'inbound', code, wa_link: link };
+}
+
+// The page asks every few seconds whether the member's WhatsApp message has arrived.
+api.post('/auth/wa-status', auth.rateLimit('wa-status', 300, 15 * 60 * 1000), (req, res) => {
+  const phone = auth.normalizePhone(req.body.phone);
+  res.json({ confirmed: Boolean(phone && auth.inboundConfirmed(phone)) });
+});
+
 api.post('/auth/request-otp', auth.rateLimit('otp', 8, 15 * 60 * 1000), async (req, res) => {
   const phone = auth.normalizePhone(req.body.phone);
   if (!phone) throw new HttpError(400, 'Enter a valid phone number.');
   if (!db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(404, 'No account uses this number. Create an account first.');
   const code = auth.createOtp(phone);
+  if (whatsapp.otpMode() === 'inbound') return res.json(await inboundStep(phone, code));
   // The code goes to WhatsApp and, for members with a verified email address, to their email too.
   const known = db.prepare('SELECT email, email_verified FROM users WHERE phone = ?').get(phone);
   const channels = [];
@@ -103,6 +124,7 @@ api.post('/auth/signup-code', auth.rateLimit('signup-code', 25, 15 * 60 * 1000),
   if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(phone)) throw new HttpError(409, 'This number already has an account. Sign in instead.');
   if (!SIGNUP_NEEDS_CODE) return res.json({ ok: true, phone, needs_code: false });
   const code = auth.createOtp(phone);
+  if (whatsapp.otpMode() === 'inbound') return res.json(await inboundStep(phone, code));
   try {
     await whatsapp.sendOtp(phone, code);
   } catch (e) {

@@ -89,8 +89,12 @@ This sends instalment and inspection reminders and also keeps the app awake.
    `WHATSAPP_TOKEN`. Copy the **App secret** into `WHATSAPP_APP_SECRET`.
 3. Webhook: callback URL `https://dangaskerealestate.com.ng/api/whatsapp/webhook`, verify token = whatever you
    put in `WHATSAPP_VERIFY_TOKEN`; subscribe to the **messages** field.
-4. Create a message template in the **Authentication** category and put its name in `WHATSAPP_OTP_TEMPLATE`.
-5. Restart the app.
+4. Optional: `WHATSAPP_NUMBER` = the business number in digits (e.g. `2347062000527`); found automatically if left out.
+5. Sign-up codes: with no `WHATSAPP_OTP_TEMPLATE`, members verify by tapping **Verify on WhatsApp** and sending
+   the ready-made message (free, no template or business verification needed). Once Meta approves an
+   **Authentication** template, put its name in `WHATSAPP_OTP_TEMPLATE` to send codes to members instead.
+6. Publish the Meta app (App dashboard → **Publish**); unpublished apps get no real messages.
+7. Restart the app.
 
 ## 8. Paystack
 

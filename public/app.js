@@ -78,6 +78,27 @@
     wrap.appendChild(btn);
   }
 
+  // "Send us the code" verification: a button opens WhatsApp with the message ready; the page
+  // finishes by itself once the message arrives (it checks every 3 seconds).
+  function waVerify(m, r, codeBox, codeInput, form) {
+    codeInput.value = r.code; codeBox.hidden = true;
+    let box = $('.wa-verify', form);
+    if (!box) { box = document.createElement('div'); box.className = 'wa-verify'; codeBox.after(box); }
+    box.innerHTML = `<p class="small" style="margin:0 0 8px">Tap the button, then press <b>Send</b> in WhatsApp. This page continues by itself.</p>
+      <a class="btn block gold" href="${e(r.wa_link)}" target="_blank" rel="noopener">Verify on WhatsApp</a>
+      <p class="small muted" style="margin:8px 0 0" id="wawait">Waiting for your WhatsApp message…</p>`;
+    const started = Date.now();
+    const tick = async () => {
+      if (!document.body.contains(form) || Date.now() - started > 10 * 60 * 1000) return;
+      try {
+        const st = await api('/auth/wa-status', { method: 'POST', body: { phone: r.phone } });
+        if (st.confirmed) { $('#wawait', box).textContent = 'Verified ✓'; form.requestSubmit(); return; }
+      } catch { /* keep waiting */ }
+      setTimeout(tick, 3000);
+    };
+    setTimeout(tick, 3000);
+  }
+
   function openLogin(then) {
     const finish = (user) => {
       S.user = user; closeModal(); toast(`Welcome${user.name ? ', ' + user.name : ''}!`);
@@ -122,6 +143,7 @@
         if ($('#cstep2', m).hidden) {
           const r = await api('/auth/request-otp', { method: 'POST', body: { phone: f.phone } });
           $('#cstep2', m).hidden = false; $('#ccd', m).required = true; $('#cph', m).readOnly = true; $('#cbtn', m).textContent = 'Sign in';
+          if (r.mode === 'inbound') { waVerify(m, r, $('#cstep2', m), $('#ccd', m), ev.target); $('#cbtn', m).textContent = 'I have sent it - sign in'; return; }
           toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp.');
           if (r.demo_code) $('#ccd', m).value = r.demo_code;
           $('#ccd', m).focus();
@@ -178,6 +200,7 @@
           const r = await api('/auth/signup-code', { method: 'POST', body: { phone: body.phone } });
           if (r.needs_code) {
             codeStep(true);
+            if (r.mode === 'inbound') { waVerify(m, r, $('#ucode', m), $('#uc', m), ev.target); $('#ubtn', m).textContent = 'I have sent it - create account'; return; }
             toast(r.demo_code ? `Demo mode: your code is ${r.demo_code}` : 'We sent a 6-digit code to your WhatsApp. Enter it to finish.');
             if (r.demo_code) $('#uc', m).value = r.demo_code;
             $('#uc', m).focus();

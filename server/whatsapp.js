@@ -45,6 +45,28 @@ function sendOtp(to, code) {
   return sendText(to, `${code} is your ${config.SITE_NAME} verification code. It expires in 10 minutes. Do not share it.`);
 }
 
+/** How members prove their number: 'template' (we send a code; needs an approved Meta template)
+ *  or 'inbound' (they send the code to us from WhatsApp; free, no template or business verification). */
+const otpMode = () => (config.WHATSAPP_LIVE && !config.WHATSAPP_OTP_TEMPLATE ? 'inbound' : 'template');
+
+let numberCache = config.WHATSAPP_NUMBER;
+async function businessNumber() {
+  if (numberCache || !config.WHATSAPP_LIVE) return numberCache;
+  const res = await fetch(`${GRAPH}/${config.WHATSAPP_PHONE_ID}?fields=display_phone_number`, {
+    headers: { Authorization: `Bearer ${config.WHATSAPP_TOKEN}` },
+  });
+  const j = await res.json().catch(() => ({}));
+  numberCache = String(j.display_phone_number || '').replace(/\D/g, '');
+  return numberCache;
+}
+
+/** The wa.me link that opens WhatsApp with the verification message ready to send. */
+async function verifyLink(code) {
+  const num = await businessNumber();
+  if (!num) throw new Error('Business WhatsApp number unknown (set WHATSAPP_NUMBER)');
+  return `https://wa.me/${num}?text=${encodeURIComponent(`Verify my number for ${config.SITE_NAME}: ${code}`)}`;
+}
+
 function verifySignature(rawBody, header) {
   if (!config.WHATSAPP_APP_SECRET) return !config.PRODUCTION; // signature is mandatory in production
   const expected = 'sha256=' + crypto.createHmac('sha256', config.WHATSAPP_APP_SECRET).update(rawBody).digest('hex');
@@ -265,6 +287,17 @@ async function handleMessage(msg) {
   // WhatsApp retries deliveries: process each message id once.
   if (db.prepare('INSERT OR IGNORE INTO wa_seen(id, at) VALUES(?,?)').run(msg.id, Date.now()).changes === 0) return;
 
+  // "Verify my number ...: 123456" sent from the sign-up / sign-in page
+  const said = msg.type === 'text' ? String(msg.text.body || '') : '';
+  const vcode = said.match(/verify[^0-9]*(\d{6})\b/i);
+  if (vcode) {
+    const ok = require('./auth').confirmInbound(phone, vcode[1]);
+    await sendText(phone, ok
+      ? `✅ Your number is verified. Go back to ${config.SITE_NAME} to continue - it finishes by itself.`
+      : 'That code has expired or does not match this number. Go back to the website and tap "Verify on WhatsApp" again.');
+    return;
+  }
+
   let user = db.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
   if (!user && config.ADMIN_PHONES.includes(phone)) {
     db.prepare("INSERT INTO users(phone, name, role) VALUES(?, ?, 'admin')").run(phone, config.COMPANY);
@@ -306,4 +339,4 @@ function handleWebhook(body) {
 
 setInterval(() => db.prepare('DELETE FROM wa_seen WHERE at < ?').run(Date.now() - 3 * 24 * 3600 * 1000), 6 * 3600 * 1000).unref();
 
-module.exports = { sendText, sendOtp, verifySignature, handleWebhook, handleText, handleLocation, parseFields, HELP };
+module.exports = { otpMode, verifyLink, businessNumber, sendText, sendOtp, verifySignature, handleWebhook, handleText, handleLocation, parseFields, HELP };

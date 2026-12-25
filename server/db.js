@@ -207,6 +207,8 @@ const addColumn = (table, name, ddl) => {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
 };
 addColumn('escrows', 'paid', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('otps', 'inbound', 'INTEGER NOT NULL DEFAULT 0');   // 1 = the member must send the code to us on WhatsApp
+addColumn('otps', 'confirmed', 'INTEGER NOT NULL DEFAULT 0'); // 1 = that message arrived from this number
 addColumn('escrows', 'risk_score', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('escrows', 'risk_flags', "TEXT NOT NULL DEFAULT ''");
 addColumn('escrows', 'risk_cleared', 'INTEGER NOT NULL DEFAULT 0');
