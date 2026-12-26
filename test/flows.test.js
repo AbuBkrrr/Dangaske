@@ -994,3 +994,16 @@ test('an agent who has not been accepted by admin cannot post, including by What
   const made = listings.createProperty(db.prepare('SELECT * FROM users WHERE id = ?').get(newAgent.id), { title: 'Accepted bot draft', price: 1000000, city: 'Kano', state: 'Kano' });
   assert.ok(made.id);
 });
+
+test('WhatsApp bot will not change listings for an agent who is not yet accepted', async () => {
+  const listingsMod = require('../server/listings');
+  const whatsapp = require('../server/whatsapp');
+  const agentRow = db.prepare("SELECT * FROM users WHERE phone = '2348099990002'").get();
+  db.prepare("UPDATE users SET verified = 1 WHERE id = ?").run(agentRow.id);
+  const p = listingsMod.createProperty(agentRow, { title: 'Bot guarded house', price: 5000000, city: 'Kano', state: 'Kano' });
+  db.prepare("UPDATE users SET verified = 0 WHERE id = ?").run(agentRow.id);
+  whatsapp.handleWebhook({ entry: [{ changes: [{ value: { messages: [{ from: agentRow.phone, id: 'wamid.gate1', type: 'text', text: { body: `PRICE ${p.id} 1` } }] } }] }] });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(db.prepare('SELECT price FROM properties WHERE id = ?').get(p.id).price, 5000000);
+  db.prepare("UPDATE users SET verified = 1 WHERE id = ?").run(agentRow.id);
+});
