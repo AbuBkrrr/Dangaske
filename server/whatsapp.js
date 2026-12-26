@@ -6,6 +6,7 @@ const config = require('./config');
 const { db } = require('./db');
 const listings = require('./listings');
 const media = require('./media');
+const { needApproval } = require('./auth');
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
@@ -305,6 +306,12 @@ async function handleMessage(msg) {
     await sendText(phone, `Welcome to ${config.SITE_NAME}.\nBrowse properties, easy-buy plans and other plans at ${config.BASE_URL}\n\nAgents: sign up on the website as an agent to post listings from WhatsApp.`);
     return;
   }
+
+  // Agents must be accepted by an admin before the bot will change anything for them.
+  // Read-only commands (LIST, HELP) stay available while an agent is waiting.
+  const readOnly = msg.type === 'text' && /^\s*(list|listings|help|hi|hello|menu|start)\b/i.test(String(msg.text.body || ''));
+  const gate = needApproval(user);
+  if (gate && !readOnly) { await sendText(phone, gate.message); return; }
 
   let reply;
   try {
