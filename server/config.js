@@ -31,6 +31,8 @@ const config = {
   // Optional: a second system on the same WhatsApp number (e.g. wacrm) gets a copy of every incoming webhook.
   WHATSAPP_CRM_WEBHOOK: env.WHATSAPP_CRM_WEBHOOK || '',
   WHATSAPP_OTP_TEMPLATE_LANG: env.WHATSAPP_OTP_TEMPLATE_LANG || 'en',
+  // The business number customers message to verify themselves (digits). Found from Meta when left empty.
+  WHATSAPP_NUMBER: (env.WHATSAPP_NUMBER || '').replace(/\D/g, ''),
 
   PAYSTACK_SECRET_KEY: env.PAYSTACK_SECRET_KEY || '',
 

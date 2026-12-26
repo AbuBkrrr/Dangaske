@@ -46,6 +46,8 @@ async function login(c, phone, extra = {}) {
     return l.body.user;
   }
   assert.equal(r.status, 200, JSON.stringify(r.body));
+  // Agents are accepted by an admin before they can post; the helper stands in for that approval.
+  if (['agent', 'agency', 'developer', 'service'].includes(extra.role)) db.prepare('UPDATE users SET verified = 1 WHERE id = ?').run(r.body.user.id);
   return r.body.user;
 }
 const png = (w, h) => sharp({ create: { width: w, height: h, channels: 3, background: { r: 30, g: 120, b: 90 }, noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).png().toBuffer();
@@ -236,7 +238,7 @@ test('verification, flags, directory, reports, suspension, audit', async () => {
   const agentId = (await agent('GET', '/api/me')).body.user.id;
   db.prepare("UPDATE users SET verified = 0, kyc_status = 'none' WHERE id = ?").run(agentId);
   const blocked = await agent('POST', '/api/properties', { title: 'Blocked', price: 1000000 });
-  assert.equal(blocked.status, 201); // agents can post before verification; the listing waits
+  assert.equal(blocked.status, 403); // unaccepted agents cannot post until admin accepts them
   assert.equal((await agent('PATCH', `/api/properties/${propId}`, { price: 1 })).status, 403);
   assert.equal((await agent('POST', '/api/me/kyc', null, await kycFormData({}, ['cac']))).status, 400); // agency needs the CAC certificate
   assert.equal((await agent('POST', '/api/me/kyc', null, await kycFormData({ dob: '2015-01-01' }))).status, 400); // under 18
@@ -245,7 +247,7 @@ test('verification, flags, directory, reports, suspension, audit', async () => {
   assert.equal(k.status, 200, JSON.stringify(k.body));
   assert.equal(k.body.user.kyc_status, 'pending');
   assert.equal(k.body.user.kyc_data.rc_number, '1234567');
-  assert.equal((await agent('POST', '/api/properties', { title: 'Still unverified', price: 1000000 })).status, 201);
+  assert.equal((await agent('POST', '/api/properties', { title: 'Still unverified', price: 1000000 })).status, 403);
   assert.equal((await buyer('GET', `/api/admin/kyc/${agentId}/file`)).status, 403);
   assert.equal((await admin('GET', `/api/admin/kyc/${agentId}/file?doc=cac`)).status, 200);
   assert.equal((await admin('GET', `/api/admin/kyc/${agentId}/file?doc=nope`)).status, 404);
@@ -677,12 +679,13 @@ test('password sign-in replaces WhatsApp codes; admin verifies agents', async ()
   const reg = await signup(w, { phone: '08066661111', password: 'agent-pass-1', name: 'New Agent', role: 'agent' });
   assert.equal(reg.status, 200);
   const made = await w('POST', '/api/properties', { title: 'Waiting listing', price: 4000000, state: 'Kano', city: 'Kano' });
-  assert.equal(made.status, 201); // posting is allowed before verification
-  assert.equal((await w('POST', `/api/properties/${made.body.id}/submit`)).body.status, 'pending'); // but waits
-  assert.equal((await anon('GET', `/api/properties/${made.body.id}`)).status, 404); // not public yet
+  assert.equal(made.status, 403); // no posting until an admin accepts the agent
   const agentId = reg.body.user.id;
-  assert.equal((await admin('POST', `/api/admin/users/${agentId}/verify`, {})).body.published, 1); // admin verifies: it goes live
-  assert.equal((await anon('GET', `/api/properties/${made.body.id}`)).body.status, 'active');
+  assert.equal((await admin('POST', `/api/admin/users/${agentId}/verify`, {})).status, 200); // admin accepts the agent
+  const made2 = await w('POST', '/api/properties', { title: 'Accepted agent listing', price: 4000000, state: 'Kano', city: 'Kano' });
+  assert.equal(made2.status, 201);
+  await w('POST', `/api/properties/${made2.body.id}/submit`);
+  assert.equal((await anon('GET', `/api/properties/${made2.body.id}`)).body.status, 'active');
   assert.equal((await admin('POST', '/api/admin/users/999999/verify', {})).status, 404);
 });
 
@@ -977,4 +980,17 @@ test('WhatsApp webhook is passed on, unchanged and signed, to a second system on
     config.WHATSAPP_CRM_WEBHOOK = oldCrm;
     sink.close();
   }
+});
+
+test('an agent who has not been accepted by admin cannot post, including by WhatsApp', async () => {
+  const listings = require('../server/listings');
+  db.prepare("INSERT INTO users(phone, name, role, account_type, verified) VALUES('2348099990002', 'New Agent', 'agent', 'agent', 0)").run();
+  const newAgent = db.prepare('SELECT * FROM users WHERE phone = ?').get('2348099990002');
+  // The WhatsApp bot and the website both create listings through createProperty, so the gate lives there.
+  assert.throws(() => listings.createProperty(newAgent, { title: 'Bot draft', price: 1000000 }), /waiting for admin approval/);
+  assert.throws(() => listings.submit({ id: 0, status: 'draft' }, newAgent), /waiting for admin approval/);
+  // Admin accepts the agent, then posting works.
+  assert.equal((await admin('POST', `/api/admin/users/${newAgent.id}/verify`, {})).status, 200);
+  const made = listings.createProperty(db.prepare('SELECT * FROM users WHERE id = ?').get(newAgent.id), { title: 'Accepted bot draft', price: 1000000, city: 'Kano', state: 'Kano' });
+  assert.ok(made.id);
 });

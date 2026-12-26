@@ -1,7 +1,7 @@
 // Property listing logic shared by the web API and the WhatsApp bot.
 const config = require('./config');
 const { db, getSetting, addColumn } = require('./db');
-const { HttpError } = require('./auth');
+const { HttpError, needApproval } = require('./auth');
 const media = require('./media');
 const push = require('./push');
 const social = require('./social');
@@ -88,6 +88,8 @@ function cleanFields(input, { partial = false } = {}) {
 const adminContact = () => require('./db').getSetting('support_whatsapp') || require('./db').getSetting('listing_whatsapp') || '';
 
 function createProperty(owner, input, source = 'web') {
+  const gate = needApproval(owner);
+  if (gate) throw gate;
   const f = cleanFields(input);
   if (!f.title) throw new HttpError(400, 'A title is required.');
   if (!f.price) throw new HttpError(400, 'A valid price is required.');
@@ -239,6 +241,8 @@ function publish(p) {
 
 /** Owner submits a draft. Admin listings go live at once; agent listings wait for approval. */
 function submit(p, user) {
+  const gate = needApproval(user);
+  if (gate) throw gate;
   if (!['draft', 'rejected'].includes(p.status)) return p;
   if (user.role === 'admin' || user.verified) return publish(p); // unverified agents wait for an admin
   db.prepare("UPDATE properties SET status = 'pending' WHERE id = ?").run(p.id);
