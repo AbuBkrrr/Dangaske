@@ -5,7 +5,7 @@ const multer = require('multer');
 const config = require('./config');
 const { db, audit, allSettings, setSetting, DEFAULT_SETTINGS } = require('./db');
 const auth = require('./auth');
-const { HttpError, requireAuth, requireRole, requireVerifiedPro, needKyc } = auth;
+const { HttpError, requireAuth, requireRole, requireVerifiedPro, needApproval } = auth;
 const listings = require('./listings');
 const media = require('./media');
 const payments = require('./payments');
@@ -140,6 +140,7 @@ api.post('/auth/register', auth.rateLimit('register', 25, 15 * 60 * 1000), (req,
   experience.applyReferral(user, req.body.ref);
   auth.createSession(res, user.id);
   audit(user.id, 'signup');
+  if (pro) push.notifyAdmins({ title: 'New agent sign-up', body: `${name} (${role}) is waiting for approval`, url: '/admin' });
   res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
 });
 
@@ -282,7 +283,7 @@ api.get('/properties/:id', (req, res) => {
 });
 
 const manageable = (req) => {
-  const gate = needKyc(req.user);
+  const gate = needApproval(req.user);
   if (gate) throw gate;
   const p = listings.mustGet(req.params.id);
   if (!listings.canManage(req.user, p)) throw new HttpError(403, 'You cannot manage this listing.');

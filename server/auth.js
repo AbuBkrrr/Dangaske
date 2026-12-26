@@ -114,12 +114,15 @@ const requireAuth = (req, _res, next) => (req.user ? next() : next(new HttpError
 /** Agents, agencies, developers and service providers must pass KYC before they can post or manage listings. */
 const KYC_MESSAGE = 'Complete identity verification (KYC) to post and manage listings.';
 // Posting is open to agents before verification; their listings wait for an admin instead (see submit in listings.js).
-const needKyc = () => null;
+// Agents must be accepted by an admin ("Verify agent") before they can post or change listings.
+const needApproval = (u) => (u && u.role === 'agent' && !u.verified
+  ? new HttpError(403, 'Your agent account is waiting for admin approval. You can post once our team has accepted it.')
+  : null);
 const requireVerifiedPro = (req, _res, next) => {
   if (!req.user) return next(new HttpError(401, 'Please sign in first.'));
   if (req.user.role === 'admin') return next();
   if (req.user.role !== 'agent') return next(new HttpError(403, 'Only agents can post properties.'));
-  next(needKyc(req.user) || undefined);
+  next(needApproval(req.user) || undefined);
 };
 const requireRole = (...roles) => (req, _res, next) => {
   if (!req.user) return next(new HttpError(401, 'Please sign in first.'));
@@ -156,5 +159,5 @@ function checkPassword(pw, stored) {
 module.exports = {
   hashPassword, checkPassword,
   HttpError, normalizePhone, createOtp, checkOtp, upsertUser, createSession, destroySession,
-  loadUser, requireAuth, requireRole, requireVerifiedPro, needKyc, rateLimit,
+  loadUser, requireAuth, requireRole, requireVerifiedPro, needApproval, rateLimit,
 };
